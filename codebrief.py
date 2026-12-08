@@ -337,6 +337,9 @@ def deliver(subject, text):
             else:
                 log(f"unknown NOTIFY target '{target}'")
                 ok = False
+                continue
+            if target != "stdout":
+                log(f"report sent via {target}: {subject}")
         except Exception as e:   # one broken channel must not stop the others
             log(f"{target} delivery failed: {e}")
             ok = False

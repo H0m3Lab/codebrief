@@ -44,7 +44,7 @@ config/ignore.txt.example     accepted findings (real file git-ignored)
 | Task | Command |
 |---|---|
 | Unit tests | `python -m unittest discover -s tests` (Linux; uses fcntl) |
-| Lint | `pipx run ruff==0.8.4 check --select E9,F63,F7,F82,F401,F841 --target-version py312 .` |
+| Lint | `pipx run ruff==0.8.4 check --select E9,F63,F7,F82,F401,F841 --target-version py312 --exclude rules .` |
 | Rule tests | `docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 semgrep --test --metrics=off rules/` |
 | Audit replay | `docker run --rm -v "$PWD:/src" -w /src --entrypoint bash semgrep/semgrep:1.188.0 tests/replay-2026-11-audit.sh` |
 | Docker image | `docker build -t codebrief:local .` |

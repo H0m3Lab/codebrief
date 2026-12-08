@@ -93,6 +93,40 @@ class FixVersion(unittest.TestCase):
         self.assertEqual(cb.best_fix("9.0.0", ["8.3.3"]), "8.3.3")
 
 
+class WeeklyAudit(unittest.TestCase):
+    def run_with(self, tmp, payload):
+        src = Path(tmp) / "latest.json"
+        src.write_text(json.dumps(payload))
+        data = Path(tmp) / "data"
+        (data / "state").mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(cb, "DATA", data), mock.patch.object(cb, "AUDIT_URL", src.as_uri()):
+            return cb.weekly_audit()
+
+    def test_shown_once_and_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = "## Findings\n| HIGH | app | a.py:3 | x | y | z |\n"
+            lines, agent = self.run_with(tmp, {"date": "2026-12-13", "agent": "codex", "skipped": ["claude: quota"],
+                                               "report": rep})
+            self.assertEqual(agent, "codex")
+            self.assertIn("a.py:3", "\n".join(lines))
+            self.assertIn("- claude: quota", lines)
+            self.assertTrue((Path(tmp) / "data" / "audits" / "2026-12-13-codex.md").is_file())
+            self.assertEqual(self.run_with(tmp, {"date": "2026-12-13", "agent": "codex", "report": rep}), ([], None))
+
+    def test_all_skipped_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lines, agent = self.run_with(tmp, {"date": "2026-12-20", "agent": None, "skipped": ["agy: not signed in"]})
+            self.assertEqual(agent, "none")
+            self.assertIn("no agent produced a report", "\n".join(lines))
+
+    def test_bad_date_and_agent_name_cannot_inject(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_with(tmp, {"date": "../../x", "agent": "codex", "report": "r"}), ([], None))
+            _, agent = self.run_with(tmp, {"date": "2026-12-27", "agent": "../evil/..", "report": "r"})
+            self.assertEqual(agent, "evil")
+            self.assertEqual([x.name for x in (Path(tmp) / "data" / "audits").iterdir()], ["2026-12-27-evil.md"])
+
+
 class Report(unittest.TestCase):
     def test_sections(self):
         text = cb.build_report([f(rule="n")], [f(rule="o")], [f(rule="fx")], ["r: code 2"], ["r deps: boom"], False)

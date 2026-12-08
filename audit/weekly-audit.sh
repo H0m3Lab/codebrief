@@ -1,0 +1,92 @@
+#!/bin/bash
+# Codebrief weekly audit runner: run it weekly (systemd timer, see audit/README.md) as a dedicated user
+# whose agent CLIs are signed in.
+# One agent per run, rotating claude -> codex -> agy (-> local when enabled). Reads only fresh clones of the
+# PUBLIC repos of CODEBRIEF_ORG from GitHub; nothing else. The agent runs read-only; findings are proven by a fixer later.
+set -uo pipefail
+B=${CODEBRIEF_AUDIT_DIR:-/srv/codebrief-audit}; ORG=${CODEBRIEF_ORG:-H0m3Lab}
+AGENTS=(claude codex agy)
+[ -f "$B/local-model.enabled" ] && AGENTS+=(local)          # owner turns this on when the local model is ready
+D=$(date +%F); W=$B/work/$D; OUT=$B/results; PUB=$B/public
+exec 9>"$B/work/.lock"; flock -n 9 || { echo "already running"; exit 0; }
+log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/weekly.log"; }
+
+rm -rf "$W" && mkdir -p "$W/repos"
+find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 -exec rm -rf {} +      # keep 3 weeks of clones
+curl -fsS "https://api.github.com/orgs/$ORG/repos?type=public&per_page=100" \
+  | python3 -c 'import json,sys; [print(r["name"]) for r in json.load(sys.stdin) if not r["archived"] and not r["fork"] and not r["private"]]' \
+  > "$W/repos.txt" || { log "cannot list $ORG repos"; exit 1; }
+while read -r r; do
+  GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null clone -q --depth 1 "https://github.com/$ORG/$r.git" "$W/repos/$r" \
+    || log "clone failed: $r"
+done < "$W/repos.txt"
+chmod -R a-w "$W/repos"                                                     # read-only for the agent too
+AUDIT=$W/repos/.github/AUDIT.md
+[ -f "$AUDIT" ] || { log "AUDIT.md missing"; exit 1; }
+
+cat > "$W/prompt.md" <<P
+You are this week's security auditor for the public $ORG repositories in the current folder
+($(tr '\n' ' ' < "$W/repos.txt")). You may only read files. Do not run commands that change anything.
+
+Follow the audit procedure below (it is the organization's AUDIT.md) for EVERY repository: inventory of routes,
+secrets and privileges, then the pattern checklist, from an attacker's point of view, over the whole codebase.
+
+Rules for your answer:
+- Report only defects you can point to in the code: give repo, file:line and quote the line(s). No guesses,
+  no "could potentially" without the exact code path. If you are unsure, put it under "Questions", not Findings.
+- Severity: CRITICAL, HIGH, MEDIUM, LOW.
+- Answer in Markdown, exactly with these three sections and nothing before them:
+
+## Findings
+| Severity | Repo | File:line | Defect | Evidence (code path) | Fix |
+|---|---|---|---|---|---|
+
+## Questions
+- (things worth a second look, with file:line)
+
+## Checked clean
+- <repo>: what you checked and found fine
+
+----- AUDIT.md -----
+$(cat "$AUDIT")
+P
+
+run_agent() {   # $1 = agent; writes $W/report.md; returns 0 only for a usable report
+  local a=$1 rc
+  cd "$W/repos" || return 1
+  case $a in
+    claude) timeout 3h claude -p --permission-mode dontAsk --allowedTools 'Read,Grep,Glob' \
+              < "$W/prompt.md" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
+    codex)  timeout 3h codex exec --sandbox read-only --skip-git-repo-check -C "$W/repos" \
+              --output-last-message "$W/report.md" - < "$W/prompt.md" > "$W/$a.out" 2> "$W/$a.err"; rc=$? ;;
+    agy)    timeout 3h agy --mode plan --sandbox -p "$(cat "$W/prompt.md")" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
+    local)  log "local model slot not built yet"; return 1 ;;
+  esac
+  [ "$rc" = 0 ] && grep -q '^## Findings' "$W/report.md" 2>/dev/null
+}
+
+last=$(cat "$OUT/rotation" 2>/dev/null || echo -1)
+n=${#AGENTS[@]}; used=""; skipped=()
+for i in $(seq 1 "$n"); do
+  idx=$(( (last + i) % n )); a=${AGENTS[$idx]}
+  log "trying $a"
+  if run_agent "$a"; then used=$a; echo "$idx" > "$OUT/rotation"; break; fi
+  skipped+=("$a: $(tail -c 300 "$W/$a.err" 2>/dev/null | tr '\n' ' ' | sed 's/[^[:print:]]//g')")
+  log "skipped $a"
+done
+if [ -z "$used" ]; then
+  log "no agent produced a report"
+  python3 - "$PUB/latest.json" "$D" "${skipped[@]}" <<'PY'
+import json, sys
+json.dump({"date": sys.argv[2], "agent": None, "skipped": sys.argv[3:], "report": ""}, open(sys.argv[1], "w"))
+PY
+  exit 1
+fi
+cp "$W/report.md" "$OUT/$D-$used.md"
+python3 - "$PUB/latest.json" "$D" "$used" "$W/report.md" "${skipped[@]}" <<'PY'
+import json, sys
+out, d, agent, rep = sys.argv[1:5]
+json.dump({"date": d, "agent": agent, "skipped": sys.argv[5:], "report": open(rep, encoding="utf-8").read()},
+          open(out, "w"), ensure_ascii=False)
+PY
+log "done: $used ($(grep -c '^| \(CRITICAL\|HIGH\|MEDIUM\|LOW\) |' "$W/report.md") findings)"

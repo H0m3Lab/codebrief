@@ -1,0 +1,30 @@
+# Weekly AI audit (optional)
+
+The daily scan catches known patterns. Once a week, Codebrief can also have an AI agent audit every public
+repository of your GitHub organization from an attacker's point of view, using the organization's `AUDIT.md`
+(from its `.github` repository). **A different agent each week:** Claude Code, Codex, Antigravity (and a local
+model slot, not built yet). An agent that is out of quota or not signed in is skipped and the next one takes the turn.
+The agent only reads fresh clones (made read-only on disk); it never changes code. Treat its findings as leads:
+prove each one with a test before fixing.
+
+## How it fits together
+
+```
+weekly-audit.sh (timer, dedicated user)  ->  public/latest.json  ->  small read-only web server
+Codebrief daily scan (AUDIT_URL)         ->  fetches latest.json ->  "Weekly AI audit by <agent>" section, once
+```
+
+## Set up
+
+1. A dedicated user (no sudo, no password login), e.g. `codebrief`. Sign in its agent CLIs once, as that user:
+   `claude` (then `/login`), `codex login`, `agy` (Sign in with Google). Use the CLIs' own subscription logins;
+   check your plans' terms for unattended use.
+2. Folders: `$CODEBRIEF_AUDIT_DIR/{bin,work,results,public}`; `bin` and the script owned by root, the rest by the
+   user. Copy `weekly-audit.sh` to `bin/`.
+3. Copy the units from `systemd/`, set the user, paths, `CODEBRIEF_ORG` and the bind address, and enable the
+   timer and the results service.
+4. In Codebrief's `.env`: `AUDIT_URL=http://<that address>:8790/latest.json`.
+5. Test once: `systemctl start codebrief-weekly.service`, then `journalctl -u codebrief-weekly -f`.
+
+Files: `results/<date>-<agent>.md` (each report), `results/weekly.log`, `results/rotation` (whose turn was last).
+Create `local-model.enabled` in the folder to add the local model to the rotation once that slot exists.

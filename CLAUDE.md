@@ -24,6 +24,10 @@ One Python process (`codebrief.py`, standard library only) driving three pinned 
   Finding keys leave out line numbers (code fingerprint = the flagged line's text).
 - `build_report()` → `deliver()` (smtp via smtplib, ntfy, webhook, stdout) → heartbeat.
 - `entrypoint.sh`: daily scheduler (`SCHEDULE`), same shape as Stackbrief's.
+- `weekly_audit()`: fetches the weekly runner's `latest.json` (`AUDIT_URL`), shows each run date once
+  (`state/audits-seen.json`), keeps reports in `data/audits/`. Agent names and dates from it are sanitized.
+- `audit/weekly-audit.sh` (separate host with signed-in agent CLIs): rotation, read-only clones, AUDIT.md prompt,
+  fixed Markdown format. The agents only read; never give them write or shell rules.
 
 ## Repository layout
 
@@ -37,6 +41,7 @@ Dockerfile                    python slim + git + gitleaks + osv-scanner (sha256
 compose.yaml                  hardened service (read-only, cap_drop ALL, tmpfs home uid 1000)
 config/ignore.txt.example     accepted findings (real file git-ignored)
 .semgrepignore                keeps the rule test cases out of Codebrief's own scan
+audit/weekly-audit.sh         weekly AI audit runner (rotating agent, read-only clones) + systemd examples
 ```
 
 ## Commands

@@ -1,0 +1,18 @@
+# Serves only latest.json, read-only, on one LAN address; Codebrief's AUDIT_URL points here.
+[Unit]
+Description=Codebrief weekly audit results (read-only)
+After=network-online.target
+
+[Service]
+User=codebrief
+Group=codebrief
+ExecStart=/usr/bin/python3 -m http.server 8790 --bind 192.0.2.10 --directory /srv/codebrief-audit/public
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/srv/codebrief-audit/public
+
+[Install]
+WantedBy=multi-user.target

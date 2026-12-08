@@ -1,0 +1,27 @@
+# Example: copy to /etc/systemd/system/, adjust User, paths and the agent CLI location, then
+#   systemctl daemon-reload && systemctl enable --now codebrief-weekly.timer
+[Unit]
+Description=Codebrief weekly AI audit (rotating agent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=codebrief
+Group=codebrief
+Environment=CODEBRIEF_AUDIT_DIR=/srv/codebrief-audit
+Environment=CODEBRIEF_ORG=YourOrg
+Environment=PATH=/opt/codebrief-cli/bin:/usr/bin:/bin
+Environment=HOME=/home/codebrief
+Environment=DISABLE_AUTOUPDATER=1
+ExecStart=/srv/codebrief-audit/bin/weekly-audit.sh
+TimeoutStartSec=10h
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/codebrief
+ReadWritePaths=/srv/codebrief-audit/work /srv/codebrief-audit/results /srv/codebrief-audit/public
+CPUQuota=400%
+MemoryMax=16G

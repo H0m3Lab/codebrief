@@ -46,6 +46,7 @@ IGNORE_FILE = Path(env("CODEBRIEF_IGNORE", "/config/ignore.txt"))
 LABEL = env("CODEBRIEF_LABEL", "my repositories")
 SEVERITY = env("SEVERITY", "HIGH").upper()
 KEEP_DAYS = int(env("REPORT_KEEP_DAYS", "60") or 60)
+AUDIT_URL = env("AUDIT_URL")   # optional: latest.json of the weekly AI audit runner (see README)
 TOOL_TIMEOUT = int(env("TOOL_TIMEOUT", "900") or 900)
 GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
 CVSS_FLOOR = {"CRITICAL": 9.0, "HIGH": 7.0, "MEDIUM": 4.0, "LOW": 0.1}
@@ -300,13 +301,42 @@ def fmt(f):
     return s
 
 
-def build_report(new, still, fixed, checked, problems, first_run):
+def weekly_audit():
+    """The weekly AI audit's result, once per run date: (section lines, agent) or ([], None) if nothing new.
+    A run where every agent was skipped is reported once too, with the reasons."""
+    with urllib.request.urlopen(AUDIT_URL, timeout=20) as r:
+        data = json.loads(r.read(2_000_000).decode("utf-8"))
+    date, agent = str(data.get("date") or ""), data.get("agent")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        return [], None
+    seen_file = DATA / "state" / "audits-seen.json"
+    seen = json.loads(seen_file.read_text()) if seen_file.is_file() else []
+    if date in seen:
+        return [], None
+    agent = re.sub(r"[^a-z0-9-]", "", str(agent or "").lower())[:20] or None
+    skipped = [str(s)[:300] for s in (data.get("skipped") or [])][:10]
+    report = str(data.get("report") or "")[:200_000]
+    if agent:
+        (DATA / "audits").mkdir(exist_ok=True)
+        (DATA / "audits" / f"{date}-{agent}.md").write_text(report)
+        title = f"==== Weekly AI audit by {agent} ({date}): findings are leads, prove each one before fixing ===="
+        lines = ["", title, report.strip() or "(empty report)"]
+    else:
+        lines = ["", f"==== Weekly AI audit ({date}): no agent produced a report ===="]
+    if skipped:
+        lines += ["Skipped this week:"] + [f"- {s}" for s in skipped]
+    seen_file.write_text(json.dumps((seen + [date])[-60:]))
+    return lines, agent or "none"
+
+
+def build_report(new, still, fixed, checked, problems, first_run, audit_lines=()):
     lines = [f"Codebrief {VERSION} for {LABEL}, {datetime.now():%Y-%m-%d}. Nothing was changed."]
     if first_run:
         lines.append("First run: everything found is listed as open; from tomorrow on, new findings are marked NEW.")
     for title, items in (("NEW", new), ("Still open", still), ("Fixed since the last run", fixed)):
         lines += ["", f"==== {title} ({len(items)}) ===="]
         lines += [fmt(f) for f in sorted(items, key=sort_key)] or ["(none)"]
+    lines += list(audit_lines)
     if problems:
         lines += ["", "==== Problems (these checks did not run; their old findings are kept) ===="] + problems
     lines += ["", "==== Checked ===="] + checked
@@ -413,7 +443,13 @@ def scan(notify=True):
     new, still, fixed, state = compare(prev, current, failed)
     if first_run:
         still, new = still + new, []
-    text = build_report(new, still, fixed, checked, problems, first_run)
+    audit_lines, audit_agent = [], None
+    if AUDIT_URL:
+        try:
+            audit_lines, audit_agent = weekly_audit()
+        except Exception as e:
+            problems.append(f"weekly audit pickup: {e}")
+    text = build_report(new, still, fixed, checked, problems, first_run, audit_lines)
     tmp = state_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
     tmp.replace(state_file)
@@ -424,7 +460,8 @@ def scan(notify=True):
             old.unlink()
     worst = min((SEV_ORDER.get(f["severity"], 9) for f in new), default=None)
     subject = (f"Codebrief {LABEL}: {len(new)} new" + (f" ({[k for k, v in SEV_ORDER.items() if v == worst][0]})"
-               if new else "") + f", {len(still)} open, {len(fixed)} fixed" + (", PROBLEMS" if problems else ""))
+               if new else "") + f", {len(still)} open, {len(fixed)} fixed"
+               + (f", weekly audit by {audit_agent}" if audit_agent else "") + (", PROBLEMS" if problems else ""))
     if not notify:
         print(subject + "\n" + text)
         return 0

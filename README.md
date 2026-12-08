@@ -86,10 +86,17 @@ The image is linux/amd64 (the pinned gitleaks and osv-scanner binaries are amd64
 | `HEARTBEAT_URL` | | GET after each successful run (e.g. an Uptime Kuma push monitor) |
 | `REPORT_KEEP_DAYS` | `60` | reports kept in `data/reports/` |
 | `TOOL_TIMEOUT` | `900` | seconds before one scanner run is stopped |
+| `AUDIT_URL` | | optional: `latest.json` of the weekly AI audit runner ([audit/README.md](audit/README.md)); each new result is added to that day's report once |
 
 **Hiding a finding you accept:** copy `config/ignore.txt.example` to `config/ignore.txt` and add the finding's
 key (from `data/state/findings.json`) with a comment saying why. For secrets, a `.gitleaksignore` in the
 repository itself is better, because every scanner then agrees.
+
+## Weekly AI audit (optional)
+
+Once a week a different AI agent (Claude Code, Codex, Antigravity, later a local model) audits every public
+repository of your organization read-only, following its `AUDIT.md`. The result shows up once in the next daily
+report. Setup: [audit/README.md](audit/README.md).
 
 ## Troubleshooting
 

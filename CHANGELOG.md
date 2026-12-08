@@ -16,5 +16,8 @@ All notable changes to this project are documented here. The format follows
   rules catch the real bugs of the 2026-11 audit and stay quiet on their fixes.
 - Report with NEW / still open / fixed sections; a check that fails keeps its old findings instead of
   marking them fixed. `config/ignore.txt` hides accepted findings.
+- Weekly AI audit (`audit/`): a runner that has a different agent each week (Claude Code, Codex, Antigravity)
+  audit every public repository of the organization read-only by its `AUDIT.md`, skipping agents that are out of
+  quota or not signed in. `AUDIT_URL` adds each new result once to the daily report.
 - Delivery by email, ntfy, webhook or stdout; optional heartbeat URL. Hardened container (read-only, no
   capabilities, non-root).

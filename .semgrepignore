@@ -1,0 +1,3 @@
+# Codebrief's own rule test cases are deliberately bad code
+rules/
+tests/

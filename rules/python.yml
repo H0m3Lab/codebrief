@@ -1,0 +1,110 @@
+# Codebrief rules for Python, from H0m3Lab AUDIT.md step 3.
+# Each rule has must-flag (ruleid) and must-stay-quiet (ok) cases in python.py: `semgrep --test rules/`.
+rules:
+  - id: py-write-route-before-auth
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A state-changing route is handled in $M without any auth check in its branch. Anyone who can reach the
+      port can call it. Check a login/token (and same-origin for forms) before doing anything.
+    metadata: {audit: "route list with auth", fix: "call the auth check first inside the branch, return if it fails"}
+    patterns:
+      - pattern-inside: |
+          def $M(self, ...):
+            ...
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^do_(POST|PUT|PATCH|DELETE)$
+      - pattern: |
+          if self.path == $P:
+            ...
+      # an auth check earlier in the handler protects every branch after it
+      - pattern-not-inside: |
+          if not self.$AUTH(...):
+            ...
+          ...
+      - pattern-not-inside: |
+          if not $AUTHF(self, ...):
+            ...
+          ...
+      - pattern-not: |
+          if self.path == $P:
+            ...
+            if <... self.$AUTH(...) ...>:
+              ...
+            ...
+      - pattern-not: |
+          if self.path == $P:
+            ...
+            if <... self.$AUTH(...) ...>:
+              ...
+            else:
+              ...
+            ...
+      - pattern-not: |
+          if self.path == $P:
+            ...
+            if <... $AUTHF(self, ...) ...>:
+              ...
+            ...
+
+  - id: py-token-compare-not-constant-time
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A request header is compared to a secret with == / !=, which leaks the secret's length and prefix through
+      timing. Use hmac.compare_digest.
+    metadata: {audit: "constant-time compare", fix: "hmac.compare_digest(given.encode(), secret.encode())"}
+    patterns:
+      - pattern-either:
+          - pattern: self.headers.get(...) != $T
+          - pattern: self.headers.get(...) == $T
+          - pattern: $T != self.headers.get(...)
+          - pattern: $T == self.headers.get(...)
+          - pattern: request.headers.get(...) == $T
+          - pattern: request.headers.get(...) != $T
+      # only when the other side looks like a secret (not e.g. Origin vs Host)
+      - metavariable-regex:
+          metavariable: $T
+          regex: (?i).*(tok|secret|key|pass|pw\b|auth).*
+
+  - id: py-secret-in-fstring
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A secret setting ($K) is put straight into a text (page, command or log line). Make sure only a logged-in
+      user can see it, or leave it out.
+    metadata: {audit: "secrets shown only behind a login", fix: "render a placeholder unless the page requires a login"}
+    patterns:
+      - pattern-either:
+          - pattern: f"...{CONFIG[$K]}..."
+          - pattern: f"...{os.environ[$K]}..."
+          - pattern: f"...{os.environ.get($K, ...)}..."
+          - pattern: f"...{os.getenv($K, ...)}..."
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i).*(token|password|passwd|secret|api_?key).*
+
+  - id: py-host-suffix-match
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A host name is matched with a bare endswith(): a rule for example.com also matches evil-example.com.
+      Match exactly or with a leading dot.
+    metadata: {audit: "exact host match", fix: "h == rule or h.endswith('.' + rule)"}
+    patterns:
+      - pattern: $H.endswith($R)
+      - metavariable-regex:
+          metavariable: $H
+          regex: (?i)^(h|host|hostname|netloc|domain|.*_host|.*host_?name)$
+      - metavariable-regex:
+          metavariable: $R
+          regex: ^[A-Za-z_][A-Za-z0-9_]*$
+
+  - id: py-subprocess-shell-true
+    languages: [python]
+    severity: WARNING
+    message: subprocess with shell=True runs its text through a shell; any outside value in it can run commands.
+    metadata: {audit: "allowlist options passed to other programs", fix: "pass an argument list without shell=True"}
+    pattern-either:
+      - pattern: subprocess.$F(..., shell=True, ...)

@@ -1,0 +1,71 @@
+# Codebrief rules for JavaScript/TypeScript, from H0m3Lab AUDIT.md step 3.
+# Test cases: javascript.js (`semgrep --test rules/`).
+rules:
+  - id: js-queue-without-catch
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      The queue $C is extended with .then() and no .catch(). One rejected job rejects the chain: every later job
+      is skipped and Node may exit on the unhandled rejection. End the chain in .catch() and isolate each job.
+    metadata: {audit: "queues end in error handling", fix: "chain = chain.then(job).catch(log)"}
+    patterns:
+      - pattern-either:
+          - pattern: $C = $C.then($F)
+          - pattern: const $R = $C.then($F)
+          - pattern: let $R = $C.then($F)
+      - metavariable-regex:
+          metavariable: $C
+          regex: (?i).*(chain|queue|tail|pending).*
+      # fine: the queue keeps going on the caught copy, the caller gets the job's own result
+      - pattern-not-inside: |
+          const $R = $C.then($F);
+          ...
+          $C = $R.catch(...);
+      - pattern-not-inside: |
+          let $R = $C.then($F);
+          ...
+          $C = $R.catch(...);
+
+  - id: js-trust-proxy-everyone
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Forwarded headers are trusted from every client, so anyone can choose their own IP (rate limits, logs, IP
+      allowlists). Trust only a named proxy.
+    metadata: {audit: "trustProxy only from a named proxy", fix: "trustProxy: '<proxy ip/cidr>' from a setting, default off"}
+    pattern-either:
+      - pattern: |
+          {..., trustProxy: true, ...}
+      - pattern: $APP.set("trust proxy", true)
+      - pattern: $APP.set('trust proxy', true)
+
+  - id: js-child-gets-full-env
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      A child process gets this process's whole environment, including every secret in it. Pass only what the
+      child needs.
+    metadata: {audit: "minimal child environment", fix: "env: { PATH: process.env.PATH, ...only what it needs }"}
+    pattern-either:
+      - pattern: '$CP.spawn($CMD, $ARGS, {..., env: process.env, ...})'
+      - pattern: 'spawn($CMD, $ARGS, {..., env: process.env, ...})'
+      - pattern: '$CP.execFile($CMD, $ARGS, {..., env: process.env, ...})'
+      - pattern: 'execFile($CMD, $ARGS, {..., env: process.env, ...})'
+
+  - id: js-secret-compare-not-constant-time
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A secret is compared with === / !==, which leaks it through timing. Use crypto.timingSafeEqual.
+    metadata: {audit: "constant-time compare", fix: "crypto.timingSafeEqual on equal-length buffers"}
+    patterns:
+      - pattern-either:
+          - pattern: $A === $B
+          - pattern: $A !== $B
+          - pattern: $A == $B
+          - pattern: $A != $B
+      - metavariable-regex:
+          metavariable: $B
+          regex: (?i)^(.*\.)?(token|secret|password|apikey|api_key|gatewaykey|key)$
+      - metavariable-regex:
+          metavariable: $A
+          regex: (?i).*(header|auth|req\.|request|given|got|bearer).*

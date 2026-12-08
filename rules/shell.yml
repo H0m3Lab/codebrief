@@ -1,0 +1,17 @@
+# Codebrief rules for shell scripts (generic text matching), from H0m3Lab AUDIT.md step 3.
+# Test cases: shell.sh (`semgrep --test rules/`).
+rules:
+  - id: sh-secret-on-command-line
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["*.sh", "*.bash", "**/bin/*", "*.ps1"]
+    message: >-
+      A secret is passed to a program as an argument. Every user on the host can read it in ps /
+      /proc/<pid>/cmdline while it runs. Pass it on stdin (curl -K -) or in a 0600 file.
+    metadata: {audit: "no secrets on command lines", fix: "printf 'header = \"Authorization: Bearer %s\"\\n' \"$T\" | curl -K - ..."}
+    pattern-either:
+      - pattern-regex: curl\b[^\n]*(?:--user|-u)\s+["']?\$\{?[A-Za-z_]*(?:USER|PASS|TOKEN|KEY|SECRET)
+      - pattern-regex: (?:-H|--header)\s+["']Authorization:\s*(?:Bearer|Basic|token)\s+\$\{?[A-Za-z_]+
+      - pattern-regex: (?:-H|--header)\s+["']X-[A-Za-z-]*(?:Token|Key|Secret)[A-Za-z-]*:\s*\$\{?[A-Za-z_]+
+      - pattern-regex: \$\{[A-Za-z_]*(?:TOKEN|KEY|SECRET|PASS)[A-Za-z_]*:\+\s*-H\s+["']Authorization

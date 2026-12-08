@@ -1,0 +1,3 @@
+# Copy to config/ignore.txt. One finding key (or the start of one) per line hides it from the report.
+# Keys are in data/state/findings.json. Always say why:
+# code|myrepo|py-subprocess-shell-true|tools/build.py|   # build script, fixed input only

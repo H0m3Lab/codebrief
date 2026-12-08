@@ -1,0 +1,17 @@
+# Codebrief: daily code-security brief.  docker compose up -d --build
+# Local changes (data path, networks) go in compose.override.yaml (git-ignored).
+services:
+  codebrief:
+    build: .
+    image: codebrief:local
+    container_name: codebrief
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data              # repos/ (working copies), state/, reports/
+      - ./config:/config:ro       # optional: ignore.txt, rules/ (extra semgrep rules)
+    read_only: true
+    tmpfs: ["/tmp", "/home/codebrief:uid=1000,gid=1000"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}

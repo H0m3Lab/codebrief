@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Daily scan of every public repository of a GitHub organization (`GITHUB_ORG`) and/or a list of clone URLs
+  (`REPOS`): full-history secret scan (gitleaks, redacted), dependency vulnerabilities at or above `SEVERITY`
+  with the nearest fixed version (osv-scanner), bundled semgrep rules, unpinned GitHub Actions and a failed
+  last CI run.
+- Rule pack (`rules/`): 10 rules for Python, JavaScript/TypeScript and shell from the H0m3Lab audit checklist,
+  each with must-flag and must-stay-quiet test cases, plus `tests/replay-2026-11-audit.sh`, which proves the
+  rules catch the real bugs of the 2026-11 audit and stay quiet on their fixes.
+- Report with NEW / still open / fixed sections; a check that fails keeps its old findings instead of
+  marking them fixed. `config/ignore.txt` hides accepted findings.
+- Delivery by email, ntfy, webhook or stdout; optional heartbeat URL. Hardened container (read-only, no
+  capabilities, non-root).

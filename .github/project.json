@@ -1,0 +1,21 @@
+{
+  "name": "Codebrief",
+  "slug": "codebrief",
+  "tagline": "A daily security brief for your own code: secrets, vulnerable dependencies, risky patterns, CI.",
+  "description": "Codebrief checks your git repositories every day for leaked credentials in the history, dependencies with known vulnerabilities, risky code patterns from a real audit checklist, and unpinned or failing CI, then sends one short report that marks what is new, still open and fixed. It only reads; it never changes your code.",
+  "status": "early",
+  "features": [
+    "Full-history secret scan (gitleaks), values never shown",
+    "Dependency vulnerabilities with the nearest fixed version (osv-scanner)",
+    "Bundled semgrep rules proven against a real audit's bugs",
+    "Unpinned GitHub Actions and failed CI runs",
+    "NEW / still open / fixed tracking between runs",
+    "Email, ntfy, webhook or stdout delivery"
+  ],
+  "stack": ["Python", "gitleaks", "osv-scanner", "semgrep", "Docker"],
+  "repository": "https://github.com/H0m3Lab/codebrief",
+  "documentation": "https://github.com/H0m3Lab/codebrief#readme",
+  "changelog": "https://github.com/H0m3Lab/codebrief/blob/main/CHANGELOG.md",
+  "license": "MIT",
+  "screenshots": []
+}

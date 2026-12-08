@@ -1,0 +1,133 @@
+"""Unit tests for codebrief.py (standard library only): python -m unittest discover -s tests"""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("codebrief", ROOT / "codebrief.py")
+cb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cb)
+
+
+def f(repo="r", check="code", rule="x", where="a.py:1", sev="HIGH", fp=""):
+    return cb.finding(check, repo, sev, rule, where, "t", fp=fp)
+
+
+class Compare(unittest.TestCase):
+    def test_new_open_fixed(self):
+        a, b, c = f(rule="a"), f(rule="b"), f(rule="c")
+        prev = {a["key"]: a, b["key"]: b}
+        new, still, fixed, state = cb.compare(prev, [b, c], set())
+        self.assertEqual([x["rule"] for x in new], ["c"])
+        self.assertEqual([x["rule"] for x in still], ["b"])
+        self.assertEqual([x["rule"] for x in fixed], ["a"])
+        self.assertEqual(set(state), {b["key"], c["key"]})
+
+    def test_failed_check_keeps_old_findings(self):
+        """A tool that failed must not make its findings look fixed."""
+        a = f(repo="r", check="deps", rule="CVE-1")
+        new, still, fixed, state = cb.compare({a["key"]: a}, [], {("r", "deps")})
+        self.assertEqual(fixed, [])
+        self.assertEqual(still, [a])
+        self.assertIn(a["key"], state)
+
+    def test_key_ignores_line_numbers(self):
+        self.assertEqual(f(where="a.py:10", fp="h")["key"], f(where="a.py:99", fp="h")["key"])
+
+
+class CiPins(unittest.TestCase):
+    def test_unpinned(self):
+        yml = """
+jobs:
+  x:
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: ./local-action
+      - uses: docker://alpine:3
+      - name: y
+        uses: "gitleaks/gitleaks-action@v2"
+"""
+        self.assertEqual(cb.unpinned_actions(yml), ["actions/checkout@v4", "gitleaks/gitleaks-action@v2"])
+
+
+class Secrets(unittest.TestCase):
+    def test_secret_value_never_reaches_the_report(self):
+        sample = [{"RuleID": "generic-api-key", "Description": "Generic API Key", "File": "app.py", "StartLine": 3,
+                   "Commit": "0123456789abcdef", "Secret": "SUPERSECRETVALUE", "Match": "key=SUPERSECRETVALUE"}]  # guard:allow (fake test value)
+
+        def fake_run(cmd, **kw):
+            Path(cmd[cmd.index("--report-path") + 1]).write_text(json.dumps(sample))
+            return ""
+        with mock.patch.object(cb, "run_tool", side_effect=fake_run):
+            found = cb.check_secrets("r", Path("."))
+        text = cb.build_report(found, [], [], ["r: secrets 1"], [], False)
+        self.assertNotIn("SUPERSECRETVALUE", text + json.dumps(found))
+        self.assertIn("app.py:3", text)
+
+
+class Deps(unittest.TestCase):
+    def test_threshold_and_fix(self):
+        out = {"results": [{"source": {"path": "/x/package-lock.json"}, "packages": [{
+            "package": {"name": "lib", "version": "1.0.0", "ecosystem": "npm"},
+            "vulnerabilities": [{"id": "GHSA-1", "summary": "bad", "affected": [{"ranges": [{"events": [
+                {"introduced": "0"}, {"fixed": "1.2.0"}]}]}]}, {"id": "GHSA-2", "summary": "meh"}],
+            "groups": [{"ids": ["GHSA-1"], "max_severity": "8.1"}, {"ids": ["GHSA-2"], "max_severity": "5.0"}]}]}]}
+        with mock.patch.object(cb, "run_tool", return_value=json.dumps(out)):
+            found = cb.check_deps("r", Path("/x"))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "HIGH")
+        self.assertIn("1.2.0", found[0]["fix"])
+        self.assertEqual(found[0]["where"], "package-lock.json")
+
+
+class FixVersion(unittest.TestCase):
+    def test_nearest_fix_above_current(self):
+        self.assertEqual(cb.best_fix("5.4.21", ["6.4.2", "5.4.22", "8.3.3", "7.1.12"]), "5.4.22")
+        self.assertEqual(cb.best_fix("5.4.21", ["6.4.2", "8.3.3"]), "6.4.2")
+        self.assertEqual(cb.best_fix("9.0.0", ["8.3.3"]), "8.3.3")
+
+
+class Report(unittest.TestCase):
+    def test_sections(self):
+        text = cb.build_report([f(rule="n")], [f(rule="o")], [f(rule="fx")], ["r: code 2"], ["r deps: boom"], False)
+        for part in ("==== NEW (1) ====", "==== Still open (1) ====", "==== Fixed since the last run (1) ====",
+                     "==== Problems", "r deps: boom", "==== Checked ===="):
+            self.assertIn(part, text)
+
+
+class EndToEnd(unittest.TestCase):
+    def test_scan_with_fake_tools_and_local_repo(self):
+        """A full scan against a local git repo, with the scanners stubbed: state, report, second run diff."""
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "src"
+            repo.mkdir()
+            os.system(f'git -C "{repo}" init -q && git -C "{repo}" -c user.email=t@e -c user.name=t '
+                      f'commit -q --allow-empty -m init')
+            data = Path(d) / "data"
+            hits = [[f(repo="src", rule="one")], []]
+            with mock.patch.object(cb, "DATA", data), \
+                    mock.patch.object(cb, "repo_list", return_value=[("src", str(repo), None)]), \
+                    mock.patch.object(cb, "check_secrets", return_value=[]), \
+                    mock.patch.object(cb, "check_deps", return_value=[]), \
+                    mock.patch.object(cb, "check_ci", return_value=[]), \
+                    mock.patch.object(cb, "check_code", side_effect=lambda *a: hits.pop(0)), \
+                    mock.patch.dict(os.environ, {"NOTIFY": "stdout"}), \
+                    mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
+                if sys.platform == "win32":
+                    self.skipTest("fcntl lock: Linux only")
+                self.assertEqual(cb.scan(notify=False), 0)
+                first = next((data / "reports").glob("*.txt")).read_text()
+                self.assertIn("First run", first)
+                self.assertEqual(cb.scan(notify=False), 0)
+                second = next((data / "reports").glob("*.txt")).read_text()
+                self.assertIn("==== Fixed since the last run (1) ====", second)
+
+
+if __name__ == "__main__":
+    unittest.main()

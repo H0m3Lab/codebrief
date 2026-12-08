@@ -13,6 +13,10 @@ log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/weekly.log"; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 # the agents' own login files (default locations; CODEBRIEF_CRED_FILES = space-separated list to override)
 read -r -a CRED_FILES <<< "${CODEBRIEF_CRED_FILES:-$HOME/.claude/.credentials.json $HOME/.codex/auth.json $HOME/.gemini $HOME/.config/antigravity}"
+# optional signing key for latest.json (Codebrief's AUDIT_KEY). It lives in the home folder, which every agent is
+# denied, and the leak guard also checks reports for it.
+KEY_FILE=${CODEBRIEF_AUDIT_KEY_FILE:-$HOME/.config/codebrief/audit.key}
+[ -f "$KEY_FILE" ] && CRED_FILES+=("$KEY_FILE")
 
 rm -rf "$W" && mkdir -p "$W/repos"
 find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 -exec rm -rf {} +      # keep 3 weeks of clones
@@ -23,7 +27,9 @@ while read -r r; do
   GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null clone -q --depth 1 "https://github.com/$ORG/$r.git" "$W/repos/$r" \
     || log "clone failed: $r"
 done < "$W/repos.txt"
-chmod -R a-w "$W/repos"                                                     # read-only for the agent too
+# Antigravity has no listing or search tool (and its shell could read the whole disk, so it stays off): give it a list
+find "$W/repos" -path '*/.git' -prune -o -type f -printf '%P\n' | sort > "$W/repos/FILES.txt"
+chmod -R a-w "$W/repos"                                                   # read-only for the agent too
 AUDIT=$W/repos/.github/AUDIT.md
 [ -f "$AUDIT" ] || { log "AUDIT.md missing"; exit 1; }
 
@@ -57,14 +63,26 @@ P
 run_agent() {   # $1 = agent; writes $W/report.md; returns 0 only for a usable report
   local a=$1 rc
   cd "$W/repos" || return 1
+  # Every agent: read-only, no network, never the home folder (that is where the agents' logins live). Each rule was
+  # proven with a test file in the home folder (blocked) and one in the repos (readable).
   case $a in
-    # file tools only, and never in the home folder (that is where the agents' logins live)
+    # file tools only
     claude) timeout 3h claude -p --permission-mode dontAsk --allowedTools 'Read,Grep,Glob' \
               --disallowedTools "Read(/$HOME/**)" Bash Edit Write WebFetch \
               < "$W/prompt.md" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
-    codex)  timeout 3h codex exec --sandbox read-only --skip-git-repo-check -C "$W/repos" \
+    # a permission profile, NOT --sandbox (that flag replaces the profile and allows reading the whole disk).
+    # Linux: Codex's sandbox needs user namespaces; on Ubuntu 24.04 see audit/apparmor/.
+    codex)  timeout 3h codex exec --skip-git-repo-check -C "$W/repos" \
+              -c 'default_permissions="audit"' \
+              -c "permissions.audit.filesystem={\"/\"=\"read\",\"$HOME\"=\"deny\"}" \
               --output-last-message "$W/report.md" - < "$W/prompt.md" > "$W/$a.out" 2> "$W/$a.err"; rc=$? ;;
-    agy)    timeout 3h agy --mode plan --sandbox -p "$(cat "$W/prompt.md")" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
+    # read_file inside the repos only, no shell (its shell can read anything). A refused tool ends the run = skipped.
+    agy)    timeout 3h agy --mode plan --sandbox \
+              --settings "{\"permissions\":{\"allow\":[\"read_file($W/repos/**)\"]}}" \
+              -p "$(cat "$W/prompt.md")
+
+You have no shell and no search tool here: FILES.txt lists every file; read them with read_file." \
+              > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
     local)  log "local model slot not built yet"; return 1 ;;
   esac
   [ "$rc" = 0 ] && grep -q '^## Findings' "$W/report.md" 2>/dev/null || return 1
@@ -86,6 +104,15 @@ for i in $(seq 1 "$n"); do
   skipped+=("$a: $(tail -c 300 "$W/$a.err" 2>/dev/null | tr '\n' ' ' | sed 's/[^[:print:]]//g')")
   log "skipped $a"
 done
+sign() {   # latest.json.sig = HMAC-SHA256 of latest.json's exact bytes; Codebrief checks it when AUDIT_KEY is set
+  [ -f "$KEY_FILE" ] || { rm -f "$PUB/latest.json.sig"; return 0; }
+  python3 -c 'import hashlib,hmac,os,sys
+key = open(sys.argv[1], "rb").read().strip()
+sig = hmac.new(key, open(sys.argv[2], "rb").read(), hashlib.sha256).hexdigest()
+open(sys.argv[2] + ".sig.tmp", "w").write(sig + "\n")
+os.replace(sys.argv[2] + ".sig.tmp", sys.argv[2] + ".sig")' "$KEY_FILE" "$PUB/latest.json"
+}
+
 if [ -z "$used" ]; then
   log "no agent produced a report"
   python3 - "$PUB/latest.json" "$D" "${skipped[@]}" <<'PY'

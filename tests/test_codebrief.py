@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -125,6 +127,47 @@ class WeeklyAudit(unittest.TestCase):
             _, agent = self.run_with(tmp, {"date": "2026-12-27", "agent": "../evil/..", "report": "r"})
             self.assertEqual(agent, "evil")
             self.assertEqual([x.name for x in (Path(tmp) / "data" / "audits").iterdir()], ["2026-12-27-evil.md"])
+
+    def test_older_date_never_shown_after_a_newer_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_with(tmp, {"date": "2026-12-20", "agent": "claude", "report": "new"})
+            self.assertEqual(self.run_with(tmp, {"date": "2026-12-13", "agent": "codex", "report": "old"}), ([], None))
+
+    def signed(self, tmp, payload, key, sig=None):
+        """Writes latest.json and signs it with the runner's own sign() from weekly-audit.sh (sig= overrides)."""
+        pub = Path(tmp) / "pub"
+        pub.mkdir(exist_ok=True)
+        (pub / "latest.json").write_text(json.dumps(payload))
+        keyf = Path(tmp) / "audit.key"
+        keyf.write_text(key + "\n")
+        script = (Path(__file__).resolve().parent.parent / "audit" / "weekly-audit.sh").read_text()
+        fn = re.search(r"^sign\(\) \{.*?^\}\n", script, re.S | re.M).group(0)
+        subprocess.run(["bash", "-c", fn + "sign", "x"], check=True,
+                       env={**os.environ, "KEY_FILE": str(keyf), "PUB": str(pub)})
+        if sig is not None:
+            (pub / "latest.json.sig").write_text(sig)
+        data = Path(tmp) / "data"
+        (data / "state").mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(cb, "DATA", data), mock.patch.object(cb, "AUDIT_URL", (pub / "latest.json").as_uri()), \
+                mock.patch.object(cb, "AUDIT_KEY", key):
+            return cb.weekly_audit()
+
+    def test_signed_report_from_the_runner_is_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, agent = self.signed(tmp, {"date": "2026-12-13", "agent": "codex", "report": "r"}, "k" * 40)
+            self.assertEqual(agent, "codex")
+
+    def test_forged_or_unsigned_report_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                self.signed(tmp, {"date": "2026-12-13", "agent": "codex", "report": "r"}, "k" * 40, sig="0" * 64)
+            self.assertFalse((Path(tmp) / "data" / "audits").exists())
+        with tempfile.TemporaryDirectory() as tmp:   # no .sig file at all
+            (Path(tmp) / "latest.json").write_text(json.dumps({"date": "2026-12-13", "agent": "codex", "report": "r"}))
+            with mock.patch.object(cb, "DATA", Path(tmp)), \
+                    mock.patch.object(cb, "AUDIT_URL", (Path(tmp) / "latest.json").as_uri()), \
+                    mock.patch.object(cb, "AUDIT_KEY", "k" * 40), self.assertRaises(OSError):
+                cb.weekly_audit()
 
 
 class Report(unittest.TestCase):

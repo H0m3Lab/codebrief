@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
   report that contains a value from the agents' credential files or anything token-shaped. The systemd example
   shows how to hide everything else on the host, and limits the results page to the Codebrief host by IP.
   Found by the first weekly audit itself.
+- Weekly audit runner, Codex and Antigravity: their read-only modes still let them read their own login files (proven
+  with a test file). Codex now runs with a permission profile that denies the home folder (`--sandbox read-only`
+  replaced it and allowed the whole disk), and Antigravity may only `read_file` inside the repos, with no shell. On
+  Ubuntu 24.04 Codex's sandbox could not start at all; `audit/apparmor/` has the profile that lets it.
+- Weekly audit results are plain HTTP: with the new `AUDIT_KEY` the runner signs `latest.json` (HMAC-SHA256) and
+  Codebrief refuses unsigned, forged or older reports, so nobody on the network can fake or hide one.
 
 ### Added
 - Daily scan of every public repository of a GitHub organization (`GITHUB_ORG`) and/or a list of clone URLs

@@ -87,6 +87,7 @@ The image is linux/amd64 (the pinned gitleaks and osv-scanner binaries are amd64
 | `REPORT_KEEP_DAYS` | `60` | reports kept in `data/reports/` |
 | `TOOL_TIMEOUT` | `900` | seconds before one scanner run is stopped |
 | `AUDIT_URL` | | optional: `latest.json` of the weekly AI audit runner ([audit/README.md](audit/README.md)); each new result is added to that day's report once |
+| `AUDIT_KEY` | | optional: the runner's signing key; then a report without a valid `latest.json.sig`, or older than one already shown, is refused |
 
 **Hiding a finding you accept:** copy `config/ignore.txt.example` to `config/ignore.txt` and add the finding's
 key (from `data/state/findings.json`) with a comment saying why. For secrets, a `.gitleaksignore` in the

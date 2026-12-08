@@ -24,11 +24,20 @@ Codebrief daily scan (AUDIT_URL)         ->  fetches latest.json ->  "Weekly AI 
 3. Copy the units from `systemd/`, set the user, paths, `CODEBRIEF_ORG` and the bind address, and enable the
    timer and the results service.
 4. In Codebrief's `.env`: `AUDIT_URL=http://<that address>:8790/latest.json`.
+   **Sign the results** (the page is plain HTTP): `openssl rand -hex 32` into `~/.config/codebrief/audit.key` of the
+   audit user (mode 600), the same value as `AUDIT_KEY` in Codebrief's `.env`. The runner then writes
+   `latest.json.sig`, and Codebrief refuses a report that is unsigned, forged or older than one it already showed.
 5. Test once: `systemctl start codebrief-weekly.service`, then `journalctl -u codebrief-weekly -f`.
 
 **Containment** (the agent reads content that someone else may have written):
-- Claude Code gets file-reading tools only, never in its home folder; Codex runs `--sandbox read-only`; Antigravity
-  `--mode plan --sandbox` (headless it cannot run commands).
+- Every agent is read-only, offline and denied the home folder (where its login lives); each rule is proven with a
+  test file in the home folder (blocked) and one in the repos (readable):
+  - Claude Code: `Read,Grep,Glob` only, `Read(<home>/**)` denied.
+  - Codex: a permission profile (`/` read, home `deny`), **not** `--sandbox read-only`, which replaces the profile and
+    lets it read the whole disk. On Ubuntu 24.04+ Codex's sandbox cannot start until its bundled `bwrap` may create a
+    user namespace: install `apparmor/codebrief-codex-bwrap` (without it Codex reads nothing and its week is skipped).
+  - Antigravity: `read_file` inside the repos only, no shell (its `--sandbox` does not stop a shell from reading
+    the home folder). It has no listing tool, so the runner writes `FILES.txt`. A refused tool ends its run.
 - `leak_guard.py` withholds a report that contains a value from the agents' login files or anything token-shaped
   (it is kept as `report.withheld.md`, mode 600, and the week counts as skipped with the reason).
 - Hide the rest of the host from the timer job (`TemporaryFileSystem=`, `InaccessiblePaths=` in the unit) and let only

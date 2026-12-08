@@ -1,0 +1,12 @@
+# Ubuntu 24.04+ blocks unprivileged user namespaces, so Codex's Linux sandbox (its bundled bwrap) cannot start
+# ("bwrap: loopback: Failed RTM_NEWADDR") and Codex can read nothing. This lets ONLY that bwrap binary create one.
+# Adjust the path to where `npm install -g @openai/codex` put it (find / -path '*codex-resources/bwrap'); it must be
+# root-owned and not writable by the audit user. Install: copy to /etc/apparmor.d/, then
+#   sudo apparmor_parser -r /etc/apparmor.d/codebrief-codex-bwrap
+abi <abi/4.0>,
+include <tunables/global>
+
+profile codebrief-codex-bwrap /opt/codebrief-cli/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/codebrief-codex-bwrap>
+}

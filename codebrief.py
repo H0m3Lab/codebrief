@@ -13,6 +13,7 @@ It only reads: it never changes code, opens pull requests or deploys.
 """
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -47,6 +48,7 @@ LABEL = env("CODEBRIEF_LABEL", "my repositories")
 SEVERITY = env("SEVERITY", "HIGH").upper()
 KEEP_DAYS = int(env("REPORT_KEEP_DAYS", "60") or 60)
 AUDIT_URL = env("AUDIT_URL")   # optional: latest.json of the weekly AI audit runner (see README)
+AUDIT_KEY = env("AUDIT_KEY")   # optional: shared key; then latest.json must carry a valid latest.json.sig
 TOOL_TIMEOUT = int(env("TOOL_TIMEOUT", "900") or 900)
 GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
 CVSS_FLOOR = {"CRITICAL": 9.0, "HIGH": 7.0, "MEDIUM": 4.0, "LOW": 0.1}
@@ -303,15 +305,24 @@ def fmt(f):
 
 def weekly_audit():
     """The weekly AI audit's result, once per run date: (section lines, agent) or ([], None) if nothing new.
-    A run where every agent was skipped is reported once too, with the reasons."""
+    A run where every agent was skipped is reported once too, with the reasons.
+    With AUDIT_KEY set, the file must match latest.json.sig (HMAC-SHA256 of its exact bytes, written by the runner),
+    so someone on the network can neither fake a report nor hide one; an older date than one already shown is ignored."""
     with urllib.request.urlopen(AUDIT_URL, timeout=20) as r:
-        data = json.loads(r.read(2_000_000).decode("utf-8"))
+        raw = r.read(2_000_000)
+    if AUDIT_KEY:
+        with urllib.request.urlopen(AUDIT_URL + ".sig", timeout=20) as r:
+            sig = r.read(200).decode("ascii", "replace").strip()
+        want = hmac.new(AUDIT_KEY.encode(), raw, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig.encode(), want.encode()):
+            raise ValueError("latest.json signature does not match AUDIT_KEY (report ignored)")
+    data = json.loads(raw.decode("utf-8"))
     date, agent = str(data.get("date") or ""), data.get("agent")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         return [], None
     seen_file = DATA / "state" / "audits-seen.json"
     seen = json.loads(seen_file.read_text()) if seen_file.is_file() else []
-    if date in seen:
+    if date in seen or (seen and date < max(seen)):    # an old (replayed) report never hides a newer one
         return [], None
     agent = re.sub(r"[^a-z0-9-]", "", str(agent or "").lower())[:20] or None
     skipped = [str(s)[:300] for s in (data.get("skipped") or [])][:10]

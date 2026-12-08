@@ -23,5 +23,9 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindPaths=/home/codebrief
 ReadWritePaths=/srv/codebrief-audit/work /srv/codebrief-audit/results /srv/codebrief-audit/public
+# Hide everything the audit has no business reading (adjust to your host), e.g. other projects next to it:
+#   TemporaryFileSystem=/srv:ro
+#   BindPaths=/srv/codebrief-audit
+#   InaccessiblePaths=-/etc/your-secrets
 CPUQuota=400%
 MemoryMax=16G

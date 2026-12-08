@@ -10,6 +10,9 @@ AGENTS=(claude codex agy)
 D=$(date +%F); W=$B/work/$D; OUT=$B/results; PUB=$B/public
 exec 9>"$B/work/.lock"; flock -n 9 || { echo "already running"; exit 0; }
 log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/weekly.log"; }
+HERE=$(cd "$(dirname "$0")" && pwd)
+# the agents' own login files (default locations; CODEBRIEF_CRED_FILES = space-separated list to override)
+read -r -a CRED_FILES <<< "${CODEBRIEF_CRED_FILES:-$HOME/.claude/.credentials.json $HOME/.codex/auth.json $HOME/.gemini $HOME/.config/antigravity}"
 
 rm -rf "$W" && mkdir -p "$W/repos"
 find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 -exec rm -rf {} +      # keep 3 weeks of clones
@@ -55,14 +58,23 @@ run_agent() {   # $1 = agent; writes $W/report.md; returns 0 only for a usable r
   local a=$1 rc
   cd "$W/repos" || return 1
   case $a in
+    # file tools only, and never in the home folder (that is where the agents' logins live)
     claude) timeout 3h claude -p --permission-mode dontAsk --allowedTools 'Read,Grep,Glob' \
+              --disallowedTools "Read(/$HOME/**)" Bash Edit Write WebFetch \
               < "$W/prompt.md" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
     codex)  timeout 3h codex exec --sandbox read-only --skip-git-repo-check -C "$W/repos" \
               --output-last-message "$W/report.md" - < "$W/prompt.md" > "$W/$a.out" 2> "$W/$a.err"; rc=$? ;;
     agy)    timeout 3h agy --mode plan --sandbox -p "$(cat "$W/prompt.md")" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
     local)  log "local model slot not built yet"; return 1 ;;
   esac
-  [ "$rc" = 0 ] && grep -q '^## Findings' "$W/report.md" 2>/dev/null
+  [ "$rc" = 0 ] && grep -q '^## Findings' "$W/report.md" 2>/dev/null || return 1
+  # the report gets published: withhold it if it carries the agents' own logins or anything token-shaped
+  local why
+  if ! why=$(python3 "$HERE/leak_guard.py" "$W/report.md" "${CRED_FILES[@]}"); then
+    log "$a: $why"; echo "$why" > "$W/$a.err"
+    mv "$W/report.md" "$W/report.withheld.md"; chmod 600 "$W/report.withheld.md"
+    return 1
+  fi
 }
 
 last=$(cat "$OUT/rotation" 2>/dev/null || echo -1)

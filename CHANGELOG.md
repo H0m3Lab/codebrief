@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Weekly audit runner: the agent reads repository content someone else may have written, so it must not be able to
+  hand out its own logins. Claude Code's file tools are now denied the home folder (where the logins live; proven:
+  before, a Glob listed `.credentials.json`), and a new leak guard (`audit/leak_guard.py`, tested) withholds any
+  report that contains a value from the agents' credential files or anything token-shaped. The systemd example
+  shows how to hide everything else on the host, and limits the results page to the Codebrief host by IP.
+  Found by the first weekly audit itself.
+
 ### Added
 - Daily scan of every public repository of a GitHub organization (`GITHUB_ORG`) and/or a list of clone URLs
   (`REPOS`): full-history secret scan (gitleaks, redacted), dependency vulnerabilities at or above `SEVERITY`

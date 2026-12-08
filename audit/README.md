@@ -26,5 +26,13 @@ Codebrief daily scan (AUDIT_URL)         ->  fetches latest.json ->  "Weekly AI 
 4. In Codebrief's `.env`: `AUDIT_URL=http://<that address>:8790/latest.json`.
 5. Test once: `systemctl start codebrief-weekly.service`, then `journalctl -u codebrief-weekly -f`.
 
+**Containment** (the agent reads content that someone else may have written):
+- Claude Code gets file-reading tools only, never in its home folder; Codex runs `--sandbox read-only`; Antigravity
+  `--mode plan --sandbox` (headless it cannot run commands).
+- `leak_guard.py` withholds a report that contains a value from the agents' login files or anything token-shaped
+  (it is kept as `report.withheld.md`, mode 600, and the week counts as skipped with the reason).
+- Hide the rest of the host from the timer job (`TemporaryFileSystem=`, `InaccessiblePaths=` in the unit) and let only
+  the Codebrief host fetch `latest.json` (`IPAddressAllow=`).
+
 Files: `results/<date>-<agent>.md` (each report), `results/weekly.log`, `results/rotation` (whose turn was last).
 Create `local-model.enabled` in the folder to add the local model to the rotation once that slot exists.

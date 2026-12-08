@@ -1,0 +1,8 @@
+# gitleaks: the default rules, plus one exception. tests/test_leak_guard.py holds FAKE token-shaped strings on
+# purpose (the leak guard must recognise them).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake token samples for the leak guard's tests"
+paths = ['''^tests/test_leak_guard\.py$''']

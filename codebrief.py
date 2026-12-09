@@ -93,11 +93,22 @@ def repo_list():
             for name, (url, slug) in sorted(out.items())]
 
 
+# Children (git and the scanners) read hostile repository content, so they get only what they need to run: never
+# SMTP_PASS, GITHUB_TOKEN, NTFY_TOKEN, AUDIT_KEY or any other setting of ours.
+CHILD_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                  "SEMGREP_SEND_METRICS", "SEMGREP_ENABLE_VERSION_CHECK")
+
+
+def child_env(**extra):
+    return {**{k: os.environ[k] for k in CHILD_ENV_KEYS if k in os.environ}, **extra}
+
+
 def git(*args, cwd=None, timeout=600):
     # hooks never run on clone/fetch; still: no hooks, no system config, no prompts. Submodules are never fetched.
     return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
                           cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"})
+                          env=child_env(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1"))
 
 
 def sync(name, url):
@@ -129,7 +140,7 @@ def finding(check, repo, severity, rule, where, title, detail="", fix="", fp="")
 def run_tool(cmd, cwd=None, ok_codes=(0,), empty_is_error=False):
     """Run a scanner, return its stdout. Raises RuntimeError with a short reason on failure."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TOOL_TIMEOUT, env=child_env())
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{Path(cmd[0]).name}: timed out after {TOOL_TIMEOUT} s")
     except FileNotFoundError:

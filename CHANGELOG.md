@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
   Ubuntu 24.04 Codex's sandbox could not start at all; `audit/apparmor/` has the profile that lets it.
 - Weekly audit results are plain HTTP: with the new `AUDIT_KEY` the runner signs `latest.json` (HMAC-SHA256) and
   Codebrief refuses unsigned, forged or older reports, so nobody on the network can fake or hide one.
+- git and the scanners read repository content someone else wrote, yet they got Codebrief's whole environment
+  (SMTP_PASS, GITHUB_TOKEN, NTFY_TOKEN, AUDIT_KEY). They now get only PATH, HOME, locale, time zone, TLS and proxy
+  settings (tested). Found by the weekly AI audit (Codex).
 
 ### Added
 - Daily scan of every public repository of a GitHub organization (`GITHUB_ORG`) and/or a list of clone URLs

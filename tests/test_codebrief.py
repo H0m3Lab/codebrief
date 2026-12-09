@@ -178,6 +178,33 @@ class WeeklyAudit(unittest.TestCase):
                 cb.weekly_audit()
 
 
+class ChildEnvironment(unittest.TestCase):
+    """git and the scanners read hostile repo content: they must never see our secrets (Codex audit 2026-12-09)."""
+    SECRETS = {"SMTP_PASS": "s1", "GITHUB_TOKEN": "s2", "NTFY_TOKEN": "s3", "AUDIT_KEY": "s4", "SOME_OTHER": "s5"}
+
+    def env_seen_by(self, call):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, self.SECRETS):
+            dump = Path(tmp) / "env.txt"
+            call(dump)
+            return dump.read_text()
+
+    def test_scanner_gets_no_secrets(self):
+        seen = self.env_seen_by(lambda d: cb.run_tool(["sh", "-c", f"env > {d}; echo x"]))
+        for k in self.SECRETS:
+            self.assertNotIn(k + "=", seen)
+        self.assertIn("PATH=", seen)
+
+    def test_git_gets_no_secrets(self):
+        def call(d):
+            with mock.patch.object(cb.subprocess, "run", wraps=cb.subprocess.run) as run:
+                cb.git("--version")
+                d.write_text("\n".join(f"{k}=" for k in run.call_args.kwargs["env"]))
+        seen = self.env_seen_by(call)
+        for k in self.SECRETS:
+            self.assertNotIn(k + "=", seen)
+        self.assertIn("GIT_TERMINAL_PROMPT=", seen)
+
+
 class Report(unittest.TestCase):
     def test_sections(self):
         text = cb.build_report([f(rule="n")], [f(rule="o")], [f(rule="fx")], ["r: code 2"], ["r deps: boom"], False)

@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -40,9 +39,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Rule test cases
-        run: docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 semgrep --test --metrics=off rules/
+        run: docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8 semgrep --test --metrics=off rules/
       - name: Replay the 2026-11 audit (rules must catch the old bugs and stay quiet on the fixes)
-        run: docker run --rm -v "$PWD:/src" -w /src --entrypoint bash semgrep/semgrep:1.188.0 tests/replay-2026-11-audit.sh
+        run: docker run --rm -v "$PWD:/src" -w /src --entrypoint bash semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8 tests/replay-2026-11-audit.sh
 
   docker:
     name: Docker build
@@ -63,4 +62,4 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 git --redact --no-banner /repo
+      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46 git --redact --no-banner /repo

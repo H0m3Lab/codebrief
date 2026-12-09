@@ -53,6 +53,18 @@ my-app: secrets 0, deps 1, code 1, ci 2 (5 s)
 | `js-child-gets-full-env` | a child process given `process.env` |
 | `js-secret-compare-not-constant-time` | a secret compared with `===` / `!==` |
 | `sh-secret-on-command-line` | a token or password passed to `curl` as an argument |
+| `py-subprocess-full-env` | a child process started without `env=` (it inherits every key and password) |
+| `py-host-substring-match` | a host or tracker matched by substring (`s in host`) |
+| `py-forwarded-header-untrusted` | `X-Forwarded-Proto/For` read in a function that never checks who sent it |
+| `py-split-every-second-word` | an option list checked by splitting on several separators and taking `[::2]` |
+| `py-body-limit-content-length-only` | a body limit (ASGI/framework apps) that reads only `Content-Length` (chunked bodies get past) |
+| `js-child-stdin-without-error-handler` | writing to a child's stdin with no `'error'` listener (EPIPE crashes the server) |
+| `js-security-check-on-raw-url` | an auth or redaction decision on the raw `req.url` (encoded paths get past) |
+| `sh-capability-url-on-command-line` | a webhook / heartbeat / ntfy URL passed to a program as an argument |
+| `sh-loopback-glob` | `127.*` as a loopback glob (matches `127.example.com`) |
+
+The second group comes from the first three weekly AI audits (2026-12): each rule was replayed against the real
+code before and after its fix (`tests/replay-2026-11-audit.sh`): it fires before and stays quiet after.
 
 Every rule has must-flag and must-stay-quiet cases (`semgrep --test rules/`), and
 `tests/replay-2026-11-audit.sh` checks them against real code: the H0m3Lab repositories before and after the

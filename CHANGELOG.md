@@ -28,6 +28,10 @@ All notable changes to this project are documented here. The format follows
   settings (tested). Found by the weekly AI audit (Codex).
 
 ### Added
+- Nine rules from the 2026-12 weekly AI audits (child processes with the full environment, host matching by
+  substring, untrusted forwarded headers, option lists parsed by every second word, body limits that miss
+  chunked bodies, child stdin without an error handler, security checks on the raw URL, capability URLs on a
+  command line, `127.*` loopback globs). Each is replayed against the real code before and after its fix.
 - Drift check (`DRIFT`, off by default): compares the working copies you actually run, mounted read-only, with git:
   uncommitted edits, a commit the published repository does not have, or a copy behind both the repository and its
   latest release. The repo's own `core.fsmonitor` cannot start a program (tested).

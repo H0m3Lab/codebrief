@@ -69,3 +69,48 @@ rules:
       - metavariable-regex:
           metavariable: $A
           regex: (?i).*(header|auth|req\.|request|given|got|bearer).*
+
+  # ---- from the 2026-12 weekly AI audits (STANDARDS.md "Security review")
+  - id: js-child-stdin-without-error-handler
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Data is written to a child's stdin with no 'error' listener on it. If the child quits first, the write
+      fails with EPIPE, an uncaught exception that stops the whole server.
+    metadata: {audit: "child-process errors are handled", fix: "p.stdin.on('error', () => {}) before p.stdin.end(data)"}
+    patterns:
+      - pattern-either:
+          - pattern: $P.stdin.end($X)
+          - pattern: $P.stdin.write($X)
+      - pattern-not-inside: |
+          $P.stdin.on('error', ...);
+          ...
+      - pattern-not-inside: |
+          $P.stdin.on("error", ...);
+          ...
+
+  - id: js-security-check-on-raw-url
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      A security decision (auth skip, log redaction) is made on the raw request URL. The router decodes the
+      path, so "/%61pi/..." reaches the same route while the raw text does not match. Decide on the matched
+      route (req.routeOptions.url) or the decoded, lower-cased path.
+    metadata: {audit: "decide on the matched route", fix: "req.routeOptions.url.startsWith(...)"}
+    pattern-either:
+      # a prefix constant (WEBHOOK_PREFIX, API_PREFIX ...) anywhere
+      - patterns:
+          - pattern: $R.url.startsWith($P)
+          - metavariable-regex:
+              metavariable: $R
+              regex: ^(r|req|request)$
+          - metavariable-regex:
+              metavariable: $P
+              regex: ^[A-Z_]*PREFIX[A-Z_]*$
+      # a literal path inside a request hook (where login is decided)
+      - patterns:
+          - pattern-inside: $APP.addHook($H, ...)
+          - pattern: '$R.url.startsWith("$S")'
+          - metavariable-regex:
+              metavariable: $R
+              regex: ^(r|req|request)$

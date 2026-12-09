@@ -108,3 +108,94 @@ rules:
     metadata: {audit: "allowlist options passed to other programs", fix: "pass an argument list without shell=True"}
     pattern-either:
       - pattern: subprocess.$F(..., shell=True, ...)
+
+  # ---- from the 2026-12 weekly AI audits (STANDARDS.md "Security review")
+  - id: py-subprocess-full-env
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This child process inherits the whole environment, with every key and password in it (media parsers and
+      scanners read hostile files). Start every child through one helper that passes env=child_env().
+    metadata: {audit: "minimal child environment", fix: "def run_child(cmd, **kw): return subprocess.run(cmd, env=child_env(), **kw)"}
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(...)
+          - pattern: subprocess.Popen(...)
+          - pattern: subprocess.call(...)
+          - pattern: subprocess.check_call(...)
+          - pattern: subprocess.check_output(...)
+      - pattern-not: subprocess.$F(..., env=$E, ...)
+
+  - id: py-host-substring-match
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A host or tracker is matched by substring: a rule for example.org also matches notexample.org and
+      example.org.evil.net. Use one helper that matches exactly or by sub-domain.
+    metadata: {audit: "exact host match", fix: "h == r or h.endswith('.' + r)"}
+    patterns:
+      - pattern: $S in $H
+      - pattern-inside: any(...)
+      - metavariable-regex:
+          metavariable: $H
+          regex: (?i)^(h|host|hostname|netloc|domain|tracker|.*_host|.*host_?name|.*tracker)$
+
+  - id: py-forwarded-header-untrusted
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A forwarded header (X-Forwarded-Proto/For) is read without checking that the request came from a trusted
+      proxy. Any client can send it: the scheme decides the Secure cookie and the origin check.
+    metadata: {audit: "forwarded headers only from a named proxy", fix: "if peer in TRUSTED_PROXIES: use the header"}
+    patterns:
+      - pattern-either:
+          - pattern: $R.headers.get($K, ...)
+          - pattern: $R.headers[$K]
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i)^["']x-forwarded-(proto|for|host)["']$
+      # fine when the same function looks at who sent it (the peer address) to decide whether to believe it
+      - pattern-not-inside: |
+          def $F(...):
+            ...
+            <... self.client_address ...>
+            ...
+      - pattern-not-inside: |
+          def $F(...):
+            ...
+            <... $REQ.client ...>
+            ...
+
+  - id: py-split-every-second-word
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An option list is checked by splitting on several separators and taking every second word: an entry
+      without "=" shifts the rest, so a forbidden option slips past. Parse one entry at a time.
+    metadata: {audit: "allowlists parsed per entry", fix: "for item in text.split(':'): key = item.split('=', 1)[0]"}
+    pattern-either:
+      - pattern: re.split(...)[::2]
+      - pattern: $T.split(...)[::2]
+
+  - id: py-body-limit-content-length-only
+    languages: [python]
+    severity: WARNING
+    message: >-
+      The body size limit only reads Content-Length. A chunked request has none and is read whole. Refuse
+      Transfer-Encoding: chunked (411) or count the bytes while reading.
+    metadata: {audit: "size limits count the bytes read", fix: "if 'transfer-encoding' in request.headers: return 411"}
+    patterns:
+      - pattern: $R.headers.get($K, ...)
+      # http.server handlers (self.headers) never decode a chunked body, so it cannot get past them
+      - pattern-not: self.headers.get($K, ...)
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i)^["']content-length["']$
+      - pattern-not-inside: |
+          if <... "transfer-encoding" ...>:
+            ...
+          ...
+      - pattern-not-inside: |
+          if <... "Transfer-Encoding" ...>:
+            ...
+          ...

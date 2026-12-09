@@ -76,7 +76,84 @@ def match(hosts, rules):
 
 
 def run(name):
-    # ruleid: py-subprocess-shell-true
+    # ruleid: py-subprocess-shell-true, py-subprocess-full-env
     subprocess.run(f"echo {name}", shell=True)
     # ok: py-subprocess-shell-true
-    subprocess.run(["echo", name])
+    subprocess.run(["echo", name], env=child_env())
+
+
+# ---- 2026-12 weekly AI audit rules
+def probe(path):
+    # ruleid: py-subprocess-full-env
+    subprocess.run(["ffprobe", path], capture_output=True)
+    # ruleid: py-subprocess-full-env
+    p = subprocess.Popen(["ffmpeg", "-i", path])
+    # ok: py-subprocess-full-env
+    subprocess.run(["ffprobe", path], capture_output=True, env=child_env())
+    return p
+
+
+def tracker_ok(h, sources):
+    # ruleid: py-host-substring-match
+    a = any(s in h for s in sources)
+    # ok: py-host-substring-match
+    b = any(h == s or h.endswith("." + s) for s in sources)
+    # ok: py-host-substring-match
+    c = any(s in names for s in sources)
+    return a, b, c
+
+
+class Web:
+    def scheme_bad(self):
+        # ruleid: py-forwarded-header-untrusted
+        return self.headers.get("X-Forwarded-Proto", "http")
+
+    def scheme_good(self):
+        if self.client_address[0] in TRUSTED_PROXIES:
+            # ok: py-forwarded-header-untrusted
+            return self.headers.get("X-Forwarded-Proto", "http")
+        return "http"
+
+    def scheme_good_after(self):
+        # ok: py-forwarded-header-untrusted
+        proto = self.headers.get("X-Forwarded-Proto", "")
+        if proto == "https" and peer_trusted(self.client_address[0]):
+            return proto
+        return "http"
+
+
+def scheme_asgi(request):
+    # ok: py-forwarded-header-untrusted
+    proto = request.headers.get("x-forwarded-proto", "")
+    peer = request.client.host if request.client else ""
+    return proto if peer_trusted(peer) else "http"
+
+
+class Handler:
+    def body(self):
+        # ok: py-body-limit-content-length-only
+        return int(self.headers.get("Content-Length") or 0)
+
+
+def x265_bad(text):
+    # ruleid: py-split-every-second-word
+    return any(k.startswith(FILE_KEYS) for k in re.split(r"[:=]", text)[::2])
+
+
+def x265_good(text):
+    # ok: py-split-every-second-word
+    return any(i.split("=", 1)[0].startswith(FILE_KEYS) for i in text.split(":"))
+
+
+async def guard_bad(request, limit):
+    # ruleid: py-body-limit-content-length-only
+    too_big = int(request.headers.get("content-length") or 0) > limit
+    return too_big
+
+
+async def guard_good(request, limit):
+    if "transfer-encoding" in request.headers:
+        return 411
+    # ok: py-body-limit-content-length-only
+    too_big = int(request.headers.get("content-length") or 0) > limit
+    return too_big

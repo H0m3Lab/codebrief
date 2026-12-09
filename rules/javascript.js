@@ -42,3 +42,29 @@ function check(req, token) {
   // ok: js-secret-compare-not-constant-time
   return crypto.timingSafeEqual(Buffer.from(req.headers.authorization), Buffer.from(token));
 }
+
+// ---- 2026-12 weekly AI audit rules
+function ask(p, prompt) {
+  // ruleid: js-child-stdin-without-error-handler
+  p.stdin.end(prompt);
+}
+function askSafe(p, prompt) {
+  p.stdin.on('error', () => {});
+  // ok: js-child-stdin-without-error-handler
+  p.stdin.end(prompt);
+}
+
+const ser = {
+  // ruleid: js-security-check-on-raw-url
+  req: (r) => ({ url: r.url.startsWith(WEBHOOK_PREFIX) ? '[hidden]' : r.url }),
+};
+app.addHook('onRequest', async (req) => {
+  // ok: js-security-check-on-raw-url
+  if (req.routeOptions.url.startsWith('/api/')) return;
+  // ruleid: js-security-check-on-raw-url
+  if (!req.url.startsWith('/api/')) return;
+});
+app.setNotFoundHandler((req, reply) => {
+  // ok: js-security-check-on-raw-url
+  if (req.url.startsWith('/api/')) return reply.code(404).send({});
+});

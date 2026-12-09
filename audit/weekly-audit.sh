@@ -119,6 +119,7 @@ if [ -z "$used" ]; then
 import json, sys
 json.dump({"date": sys.argv[2], "agent": None, "skipped": sys.argv[3:], "report": ""}, open(sys.argv[1], "w"))
 PY
+  sign
   exit 1
 fi
 cp "$W/report.md" "$OUT/$D-$used.md"
@@ -128,4 +129,5 @@ out, d, agent, rep = sys.argv[1:5]
 json.dump({"date": d, "agent": agent, "skipped": sys.argv[5:], "report": open(rep, encoding="utf-8").read()},
           open(out, "w"), ensure_ascii=False)
 PY
+sign
 log "done: $used ($(grep -c '^| \(CRITICAL\|HIGH\|MEDIUM\|LOW\) |' "$W/report.md") findings)"

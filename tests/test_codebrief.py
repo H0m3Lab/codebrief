@@ -152,6 +152,14 @@ class WeeklyAudit(unittest.TestCase):
                 mock.patch.object(cb, "AUDIT_KEY", key):
             return cb.weekly_audit()
 
+    def test_runner_signs_after_every_latest_json_write(self):
+        """2026-12-09: sign() existed but was never called, so a real run published an unsigned report."""
+        script = (Path(__file__).resolve().parent.parent / "audit" / "weekly-audit.sh").read_text()
+        writes = re.findall(r'python3 - "\$PUB/latest\.json".*?\nPY\n(.*?)\n', script, re.S)
+        self.assertEqual(len(writes), 2)
+        for after in writes:
+            self.assertEqual(after.strip(), "sign")
+
     def test_signed_report_from_the_runner_is_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, agent = self.signed(tmp, {"date": "2026-12-13", "agent": "codex", "report": "r"}, "k" * 40)

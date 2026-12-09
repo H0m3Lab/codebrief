@@ -11,8 +11,10 @@ D=$(date +%F); W=$B/work/$D; OUT=$B/results; PUB=$B/public
 exec 9>"$B/work/.lock"; flock -n 9 || { echo "already running"; exit 0; }
 log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/weekly.log"; }
 HERE=$(cd "$(dirname "$0")" && pwd)
-# the agents' own login files (default locations; CODEBRIEF_CRED_FILES = space-separated list to override)
-read -r -a CRED_FILES <<< "${CODEBRIEF_CRED_FILES:-$HOME/.claude/.credentials.json $HOME/.codex/auth.json $HOME/.gemini $HOME/.config/antigravity}"
+# the agents' own login FILES (default locations; CODEBRIEF_CRED_FILES = space-separated list to override). Never a whole
+# agent folder: Antigravity keeps its conversation history (repo text) in ~/.gemini, so naming that folder withheld every
+# report that quoted code (2026-12-09).
+read -r -a CRED_FILES <<< "${CODEBRIEF_CRED_FILES:-$HOME/.claude/.credentials.json $HOME/.codex/auth.json $HOME/.gemini/antigravity-cli/antigravity-oauth-token $HOME/.config/antigravity/credential-user-scope}"
 # optional signing key for latest.json (Codebrief's AUDIT_KEY). It lives in the home folder, which every agent is
 # denied, and the leak guard also checks reports for it.
 KEY_FILE=${CODEBRIEF_AUDIT_KEY_FILE:-$HOME/.config/codebrief/audit.key}

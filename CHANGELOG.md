@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Weekly audit runner: the leak guard was given the whole `~/.gemini` folder, which holds Antigravity's conversation
+  history (repo text), so every agent's report was withheld for quoting code. It now gets only the agents' login
+  files. A same-day rerun also audited stale clones (read-only folders could not be removed); fixed.
 - Weekly audit runner: the agent reads repository content someone else may have written, so it must not be able to
   hand out its own logins. Claude Code's file tools are now denied the home folder (where the logins live; proven:
   before, a Glob listed `.credentials.json`), and a new leak guard (`audit/leak_guard.py`, tested) withholds any

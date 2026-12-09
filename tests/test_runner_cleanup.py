@@ -44,5 +44,18 @@ class ClearDir(unittest.TestCase):
         self.assertRegex(SCRIPT.read_text(), r'clear_dir "\$W" \|\| \{[^}]*exit 1; \}')
 
 
+class LeakGuardFiles(unittest.TestCase):
+    """2026-12-09: the guard got the whole ~/.gemini folder, which holds Antigravity's conversation history (repo text),
+    so every agent's report was withheld for quoting code. Only real login files may be listed."""
+
+    def test_default_credential_list_names_files_not_agent_folders(self):
+        m = re.search(r'CODEBRIEF_CRED_FILES:-([^}]*)\}', SCRIPT.read_text())
+        entries = m.group(1).split()
+        self.assertTrue(entries)
+        for e in entries:
+            self.assertNotRegex(e, r"/\.(gemini|codex|claude)/?$", f"{e} is a whole agent folder")
+            self.assertRegex(e, r"\.(json|key)$|oauth-token$|credential-user-scope$", e)
+
+
 if __name__ == "__main__":
     unittest.main()

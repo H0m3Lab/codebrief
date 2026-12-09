@@ -24,6 +24,12 @@ All notable changes to this project are documented here. The format follows
   settings (tested). Found by the weekly AI audit (Codex).
 
 ### Added
+- Drift check (`DRIFT`, off by default): compares the working copies you actually run, mounted read-only, with git:
+  uncommitted edits, a commit the published repository does not have, or a copy behind both the repository and its
+  latest release. The repo's own `core.fsmonitor` cannot start a program (tested).
+- Weekly audit: the local model slot (`audit/local_agent.py`, off until `local-model.enabled` and
+  `CODEBRIEF_LOCAL_URL` are set). The model gets no tools; the helper sends it the repositories' text files in parts
+  (never symlinks or `.git`, tested) through any OpenAI-compatible endpoint and merges the answers.
 - Daily scan of every public repository of a GitHub organization (`GITHUB_ORG`) and/or a list of clone URLs
   (`REPOS`): full-history secret scan (gitleaks, redacted), dependency vulnerabilities at or above `SEVERITY`
   with the nearest fixed version (osv-scanner), bundled semgrep rules, unpinned GitHub Actions and a failed

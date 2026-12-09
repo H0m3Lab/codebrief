@@ -6,6 +6,8 @@ For every repository it checks:
   2. DEPS    : known vulnerabilities in dependencies, at or above SEVERITY (osv-scanner)
   3. CODE    : risky patterns from the H0m3Lab audit checklist (semgrep with the bundled rules)
   4. CI      : GitHub Actions not pinned to a commit SHA, and a failed last CI run on the default branch
+  5. DRIFT   : (optional) deployed working copies that no longer match git: uncommitted edits, a commit GitHub does
+               not have, or a copy behind both GitHub and the latest release
 It marks each finding NEW, still open, or fixed since the last run, and delivers one report.
 It only reads: it never changes code, opens pull requests or deploys.
 
@@ -49,6 +51,7 @@ SEVERITY = env("SEVERITY", "HIGH").upper()
 KEEP_DAYS = int(env("REPORT_KEEP_DAYS", "60") or 60)
 AUDIT_URL = env("AUDIT_URL")   # optional: latest.json of the weekly AI audit runner (see README)
 AUDIT_KEY = env("AUDIT_KEY")   # optional: shared key; then latest.json must carry a valid latest.json.sig
+DRIFT = env("DRIFT")           # optional: name=/path list of deployed working copies, mounted read-only (see README)
 TOOL_TIMEOUT = int(env("TOOL_TIMEOUT", "900") or 900)
 GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
 CVSS_FLOOR = {"CRITICAL": 9.0, "HIGH": 7.0, "MEDIUM": 4.0, "LOW": 0.1}
@@ -273,6 +276,78 @@ def check_ci(repo, path, slug):
     return out
 
 
+# ---------------------------------------------------------------- drift (deployed copies vs git)
+
+def drift_list():
+    """[(name, path)] from DRIFT ('name=/path', comma or space separated). name = the repo's name when it is one."""
+    out = []
+    for item in re.split(r"[\s,]+", DRIFT):
+        if not item:
+            continue
+        name, sep, path = item.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name) or not path.startswith("/"):
+            raise ValueError(f"DRIFT entry '{item[:60]}' is not name=/absolute/path")
+        out.append((name, Path(path)))
+    return out
+
+
+def git_home(path, *args):
+    # A deployed copy usually belongs to another user (safe.directory) and is mounted read-only (no optional
+    # locks, so status never writes the index). Its own config may not start a program (fsmonitor); hooks are off.
+    return git("--no-optional-locks", "-c", "safe.directory=*", "-c", "core.fsmonitor=false", *args, cwd=path, timeout=120)
+
+
+def changed_files(porcelain_z):
+    """Paths from `git status --porcelain=v1 -z` (a rename/copy entry is followed by its old path, skipped)."""
+    out, parts, i = set(), porcelain_z.split("\0"), 0
+    while i < len(parts):
+        e = parts[i]
+        if len(e) > 3:
+            out.add(e[3:])
+            if e[0] in "RC":
+                i += 1
+        i += 1
+    return sorted(out)
+
+
+def check_drift(name, path, synced):
+    """A deployed copy that no longer matches git. synced = Codebrief's own copy of the same repo from GitHub, or None
+    (a local-only repo: then only uncommitted edits are checked). Only reads; untracked files are not counted."""
+    if not (path / ".git").exists():
+        raise RuntimeError("not a git working copy (mount the folder that holds .git, read-only)")
+    r = git_home(path, "status", "--porcelain=v1", "-z", "--untracked-files=no")
+    if r.returncode:
+        raise RuntimeError(f"git status: {r.stderr.strip()[-200:]}")
+    out = []
+    files = changed_files(r.stdout)
+    if files:
+        shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+        out.append(finding("drift", name, "MEDIUM", "uncommitted-changes", "deployed copy",
+                           f"{len(files)} file(s) changed but not committed: {shown}",
+                           fix="commit what is live (or discard it), so the next build from git does not lose it"))
+    r = git_home(path, "rev-parse", "--verify", "HEAD^{commit}")
+    if r.returncode:
+        raise RuntimeError(f"git rev-parse: {r.stderr.strip()[-200:]}")
+    head = r.stdout.strip()
+    if synced is None:
+        return out
+    if git("cat-file", "-e", f"{head}^{{commit}}", cwd=synced).returncode:
+        out.append(finding("drift", name, "MEDIUM", "not-on-github", "deployed copy",
+                           f"the deployed copy is on commit {head[:10]}, which the published repository does not have",
+                           fix="push that commit, or check out a published one"))
+        return out
+    tip = git("rev-parse", "HEAD", cwd=synced).stdout.strip()
+    behind = git("rev-list", "--count", f"{head}..{tip}", cwd=synced).stdout.strip()
+    latest = git("describe", "--tags", "--abbrev=0", tip, cwd=synced).stdout.strip()
+    at_latest = bool(latest) and latest in git("tag", "--points-at", head, cwd=synced).stdout.split()
+    if head != tip and not at_latest and behind.isdigit() and int(behind) > 0:
+        out.append(finding("drift", name, "LOW", "behind", "deployed copy",
+                           f"the deployed copy is {behind} commit(s) behind the published repository"
+                           + (f" and not on its latest release {latest}" if latest else ""),
+                           fix="update it (deploy the latest release)"))
+    return out
+
+
 # ---------------------------------------------------------------- state + report
 
 def load_ignores():
@@ -435,7 +510,7 @@ def scan(notify=True):
     prev = json.loads(state_file.read_text()) if state_file.is_file() else {}
     first_run = not state_file.is_file()
     ignores = load_ignores()
-    current, failed, problems, checked = [], set(), [], []
+    current, failed, problems, checked, sync_failed = [], set(), [], [], set()
     try:
         repos = repo_list()
     except Exception as e:
@@ -446,6 +521,7 @@ def scan(notify=True):
         if err:
             problems.append(f"{name}: {err}")
             failed.update((name, c) for c in CHECKS)
+            sync_failed.add(name)
             continue
         counts = []
         for check in CHECKS:
@@ -462,6 +538,23 @@ def scan(notify=True):
                 counts.append(f"{check} ?")
         checked.append(f"{name}: {', '.join(counts)} ({time.time() - t0:.0f} s)")
         log(f"{name}: {', '.join(counts)}")
+    try:
+        drift = drift_list()
+    except ValueError as e:
+        drift, problems = [], problems + [f"drift: {e}"]
+    synced_ok = {n for n, _, _ in repos} - sync_failed
+    for name, path in drift:
+        repo_copy = DATA / "repos" / name
+        if name in sync_failed:
+            failed.add((name, "drift"))     # its published copy did not sync: keep the old drift findings
+        try:
+            found = [f for f in check_drift(name, path, repo_copy if name in synced_ok else None)
+                     if not any(f["key"].startswith(i) for i in ignores)]
+            current += found
+            checked.append(f"{name} (deployed copy): drift {len(found)}")
+        except Exception as e:
+            failed.add((name, "drift"))
+            problems.append(f"{name} drift: {e}")
     new, still, fixed, state = compare(prev, current, failed)
     if first_run:
         still, new = still + new, []

@@ -18,7 +18,7 @@ One Python process (`codebrief.py`, standard library only) driving three pinned 
 - `repo_list()` → GitHub org listing (`GITHUB_ORG`) + `REPOS`; `sync()` keeps a full-history copy per repo in
   `DATA/repos/<name>` (fetch + hard reset; git hooks off, no submodules).
 - Checks, one function each, all returning `finding()` dicts: `check_secrets()` (gitleaks, `--redact`; never copy
-  `Secret`/`Match`), `check_deps()` (osv-scanner, CVSS floor from `SEVERITY`, `best_fix()`), `check_code()`
+  `Secret`/`Match`), `check_drift()` (optional `DRIFT` deployed copies vs git), `check_deps()` (osv-scanner, CVSS floor from `SEVERITY`, `best_fix()`), `check_code()`
   (semgrep with `rules/` + optional `/config/rules`), `check_ci()` (`unpinned_actions()` + GitHub API last run).
 - `compare()` splits into new / open / fixed. A check that raised keeps its previous findings (never "fixed").
   Finding keys leave out line numbers (code fingerprint = the flagged line's text).
@@ -42,6 +42,7 @@ compose.yaml                  hardened service (read-only, cap_drop ALL, tmpfs h
 config/ignore.txt.example     accepted findings (real file git-ignored)
 .semgrepignore                keeps the rule test cases out of Codebrief's own scan
 audit/weekly-audit.sh         weekly AI audit runner (rotating agent, read-only clones) + systemd examples
+audit/local_agent.py          the local model's turn: sends repo text files to an OpenAI-compatible endpoint, no tools
 ```
 
 ## Commands

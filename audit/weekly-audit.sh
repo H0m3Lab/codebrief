@@ -6,7 +6,7 @@
 set -uo pipefail
 B=${CODEBRIEF_AUDIT_DIR:-/srv/codebrief-audit}; ORG=${CODEBRIEF_ORG:-H0m3Lab}
 AGENTS=(claude codex agy)
-[ -f "$B/local-model.enabled" ] && AGENTS+=(local)          # owner turns this on when the local model is ready
+[ -f "$B/local-model.enabled" ] && AGENTS+=(local)          # turn on when the local model is ready (needs CODEBRIEF_LOCAL_URL)
 D=$(date +%F); W=$B/work/$D; OUT=$B/results; PUB=$B/public
 exec 9>"$B/work/.lock"; flock -n 9 || { echo "already running"; exit 0; }
 log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/weekly.log"; }
@@ -83,7 +83,10 @@ run_agent() {   # $1 = agent; writes $W/report.md; returns 0 only for a usable r
 
 You have no shell and no search tool here: FILES.txt lists every file; read them with read_file." \
               > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
-    local)  log "local model slot not built yet"; return 1 ;;
+    # no tools at all: local_agent.py sends it the repos' text files (never symlinks or .git) and merges the answers
+    local)  [ -n "${CODEBRIEF_LOCAL_URL:-}" ] || { echo "CODEBRIEF_LOCAL_URL is not set" > "$W/$a.err"; return 1; }
+            timeout "${CODEBRIEF_LOCAL_HOURS:-12}h" python3 "$HERE/local_agent.py" "$W/repos" "$W/prompt.md" \
+              > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
   esac
   [ "$rc" = 0 ] && grep -q '^## Findings' "$W/report.md" 2>/dev/null || return 1
   # the report gets published: withhold it if it carries the agents' own logins or anything token-shaped

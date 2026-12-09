@@ -205,6 +205,94 @@ class ChildEnvironment(unittest.TestCase):
         self.assertIn("GIT_TERMINAL_PROMPT=", seen)
 
 
+def sh(*args, cwd):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+class Drift(unittest.TestCase):
+    """A published repo (origin), Codebrief's synced copy of it, and a deployed copy that drifts in different ways."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.origin, self.synced, self.deployed = t / "origin", t / "synced", t / "deployed"
+        self.origin.mkdir()
+        sh("init", "-q", "-b", "main", cwd=self.origin)
+        for i in range(3):
+            (self.origin / "app.py").write_text(f"v{i}\n")
+            sh("add", ".", cwd=self.origin)
+            sh("commit", "-q", "-m", f"c{i}", cwd=self.origin)
+            if i == 1:
+                sh("tag", "v0.1.0", cwd=self.origin)          # latest release = c1; main is one commit further
+        sh("clone", "-q", str(self.origin), str(self.synced), cwd=t)
+        sh("clone", "-q", str(self.origin), str(self.deployed), cwd=t)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rules(self, synced=True):
+        return sorted(f["rule"] for f in cb.check_drift("app", self.deployed, self.synced if synced else None))
+
+    def test_clean_copy_on_the_tip_is_quiet(self):
+        self.assertEqual(self.rules(), [])
+
+    def test_uncommitted_edit_is_flagged_untracked_files_are_not(self):
+        (self.deployed / "app.py").write_text("hand edit\n")
+        (self.deployed / "notes.txt").write_text("untracked\n")
+        out = cb.check_drift("app", self.deployed, self.synced)
+        self.assertEqual([f["rule"] for f in out], ["uncommitted-changes"])
+        self.assertIn("app.py", out[0]["title"])
+        self.assertNotIn("notes.txt", out[0]["title"])
+
+    def test_local_commit_github_does_not_have(self):
+        (self.deployed / "app.py").write_text("local\n")
+        sh("commit", "-q", "-am", "local only", cwd=self.deployed)
+        self.assertEqual(self.rules(), ["not-on-github"])
+
+    def test_on_the_latest_release_is_fine_even_if_main_moved_on(self):
+        sh("checkout", "-q", "v0.1.0", cwd=self.deployed)
+        self.assertEqual(self.rules(), [])
+
+    def test_older_than_the_latest_release_is_behind(self):
+        sh("checkout", "-q", "HEAD~2", cwd=self.deployed)
+        out = cb.check_drift("app", self.deployed, self.synced)
+        self.assertEqual([f["rule"] for f in out], ["behind"])
+        self.assertIn("2 commit(s) behind", out[0]["title"])
+        self.assertIn("v0.1.0", out[0]["title"])
+
+    def test_local_only_repo_checks_uncommitted_only(self):
+        (self.deployed / "app.py").write_text("x\n")
+        sh("commit", "-q", "-am", "local only", cwd=self.deployed)
+        self.assertEqual(self.rules(synced=False), [])
+        (self.deployed / "app.py").write_text("y\n")
+        self.assertEqual(self.rules(synced=False), ["uncommitted-changes"])
+
+    def test_repo_config_cannot_start_a_program(self):
+        marker = Path(self.tmp.name) / "ran"
+        hook = Path(self.tmp.name) / "fsmonitor.sh"
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        hook.chmod(0o755)
+        sh("config", "core.fsmonitor", str(hook), cwd=self.deployed)
+        (self.deployed / "app.py").write_text("edit\n")
+        self.assertEqual(self.rules(), ["uncommitted-changes"])
+        self.assertFalse(marker.exists(), "the repo's fsmonitor command ran")
+
+    def test_not_a_working_copy(self):
+        with self.assertRaises(RuntimeError):
+            cb.check_drift("app", Path(self.tmp.name), None)
+
+    def test_drift_setting_is_checked(self):
+        with mock.patch.object(cb, "DRIFT", "eden=/drift/eden, stackbrief=/drift/stackbrief"):
+            self.assertEqual(cb.drift_list(), [("eden", Path("/drift/eden")), ("stackbrief", Path("/drift/stackbrief"))])
+        for bad in ("noequals", "a=relative/path", "bad name=/x", "../x=/y"):
+            with mock.patch.object(cb, "DRIFT", bad), self.assertRaises(ValueError):
+                cb.drift_list()
+
+    def test_rename_entries_parse(self):
+        self.assertEqual(cb.changed_files(" M a.py\0R  new.py\0old.py\0"), ["a.py", "new.py"])
+
+
 class Report(unittest.TestCase):
     def test_sections(self):
         text = cb.build_report([f(rule="n")], [f(rule="o")], [f(rule="fx")], ["r: code 2"], ["r deps: boom"], False)

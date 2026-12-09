@@ -8,6 +8,8 @@ one short report:
   (osv-scanner).
 - **Code:** risky patterns from a real security audit checklist (bundled semgrep rules, see below).
 - **CI:** GitHub Actions not pinned to a commit SHA, and a failed last run on the default branch.
+- **Drift (optional):** the copies you actually run no longer matching git: edits that were never committed,
+  a commit the published repository does not have, or a copy behind both the repository and its latest release.
 
 Each finding is marked **NEW**, **still open** or **fixed since the last run**. Codebrief only reads: it never
 changes your code, opens pull requests or deploys anything.
@@ -88,14 +90,22 @@ The image is linux/amd64 (the pinned gitleaks and osv-scanner binaries are amd64
 | `TOOL_TIMEOUT` | `900` | seconds before one scanner run is stopped |
 | `AUDIT_URL` | | optional: `latest.json` of the weekly AI audit runner ([audit/README.md](audit/README.md)); each new result is added to that day's report once |
 | `AUDIT_KEY` | | optional: the runner's signing key; then a report without a valid `latest.json.sig`, or older than one already shown, is refused |
+| `DRIFT` | | optional: `name=/path` list (space or comma separated) of deployed working copies to compare with git; see below |
 
 **Hiding a finding you accept:** copy `config/ignore.txt.example` to `config/ignore.txt` and add the finding's
 key (from `data/state/findings.json`) with a comment saying why. For secrets, a `.gitleaksignore` in the
 repository itself is better, because every scanner then agrees.
 
+**Drift check:** mount each deployed working copy (the folder holding `.git`) read-only, for example in
+`compose.override.yaml`: `- /srv/myapp:/drift/myapp:ro`, and set `DRIFT=myapp=/drift/myapp`. Use the repository's name
+when it is one of the scanned repositories; then the copy is also compared with it (a copy on the latest release tag
+counts as up to date). Any other name only checks for uncommitted edits. Untracked files are not counted. Git runs
+with hooks and `core.fsmonitor` off and takes no locks, so a read-only mount is enough. Mount only copies you trust:
+their `.git/config` is your own host's configuration.
+
 ## Weekly AI audit (optional)
 
-Once a week a different AI agent (Claude Code, Codex, Antigravity, later a local model) audits every public
+Once a week a different AI agent (Claude Code, Codex, Antigravity, optionally a local model) audits every public
 repository of your organization read-only, following its `AUDIT.md`. The result shows up once in the next daily
 report. Setup: [audit/README.md](audit/README.md).
 

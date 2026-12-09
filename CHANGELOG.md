@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Weekly audit runner: Claude was allowed `Read` for every path except the home folder, so a prompt injection in an
+  audited repo could make it quote any file the service user can read. It may now read only the repos (Grep and Glob
+  included). Proven with a marker file next to the repos: read before, blocked after. Codex keeps its profile (a
+  read rule inside a denied folder does not work); the systemd unit hides the rest of `/srv`.
 - A failed repository list (GitHub outage or rate limit) no longer marks every open finding as fixed.
 - Weekly audit runner: the leak guard was given the whole `~/.gemini` folder, which holds Antigravity's conversation
   history (repo text), so every agent's report was withheld for quoting code. It now gets only the agents' login

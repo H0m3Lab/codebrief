@@ -72,11 +72,14 @@ run_agent() {   # $1 = agent; writes $W/report.md; returns 0 only for a usable r
   # Every agent: read-only, no network, never the home folder (that is where the agents' logins live). Each rule was
   # proven with a test file in the home folder (blocked) and one in the repos (readable).
   case $a in
-    # file tools only
-    claude) timeout 3h claude -p --permission-mode dontAsk --allowedTools 'Read,Grep,Glob' \
+    # file tools only, inside the repos only: a bare 'Read' allow let it read any file the service user can (Claude
+    # audit 2026-12-09, proven with a marker file next to the repos; Grep and Glob follow the Read rule)
+    claude) timeout 3h claude -p --permission-mode dontAsk --allowedTools "Read(/$W/repos/**)" \
               --disallowedTools "Read(/$HOME/**)" Bash Edit Write WebFetch \
               < "$W/prompt.md" > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
     # a permission profile, NOT --sandbox (that flag replaces the profile and allows reading the whole disk).
+    # It reads every world-readable file except $HOME: a "read" inside a "deny" does not work (proven 2026-12-09,
+    # the repos were blocked too), so the unit's TemporaryFileSystem/InaccessiblePaths hide the other projects.
     # Linux: Codex's sandbox needs user namespaces; on Ubuntu 24.04 see audit/apparmor/.
     codex)  timeout 3h codex exec --skip-git-repo-check -C "$W/repos" \
               -c 'default_permissions="audit"' \

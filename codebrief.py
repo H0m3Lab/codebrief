@@ -515,6 +515,8 @@ def scan(notify=True):
         repos = repo_list()
     except Exception as e:
         repos, problems = [], [f"repository list: {e}"]
+        # no repo was checked: every earlier finding is carried over, never "fixed" (drift has its own list below)
+        failed.update((f["repo"], f["check"]) for f in prev.values() if f["check"] in CHECKS)
     for name, url, slug in repos:
         t0 = time.time()
         path, err = sync(name, url)

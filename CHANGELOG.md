@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- A failed repository list (GitHub outage or rate limit) no longer marks every open finding as fixed.
 - Weekly audit runner: the leak guard was given the whole `~/.gemini` folder, which holds Antigravity's conversation
   history (repo text), so every agent's report was withheld for quoting code. It now gets only the agents' login
   files. A same-day rerun also audited stale clones (read-only folders could not be removed); fixed.

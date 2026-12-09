@@ -328,6 +328,34 @@ class EndToEnd(unittest.TestCase):
                 second = next((data / "reports").glob("*.txt")).read_text()
                 self.assertIn("==== Fixed since the last run (1) ====", second)
 
+    def test_repository_list_failure_keeps_every_finding(self):
+        """2026-12-09 Antigravity audit: a GitHub outage made repo_list() fail, the scan saw no repos and compare()
+        marked every open finding fixed (and dropped it from the state)."""
+        if sys.platform == "win32":
+            self.skipTest("fcntl lock: Linux only")
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "src"
+            repo.mkdir()
+            os.system(f'git -C "{repo}" init -q && git -C "{repo}" -c user.email=t@e -c user.name=t '
+                      f'commit -q --allow-empty -m init')
+            data = Path(d) / "data"
+            lists = [lambda: [("src", str(repo), None)], lambda: (_ for _ in ()).throw(OSError("API rate limit"))]
+            with mock.patch.object(cb, "DATA", data), \
+                    mock.patch.object(cb, "repo_list", side_effect=lambda: lists.pop(0)()), \
+                    mock.patch.object(cb, "check_secrets", return_value=[]), \
+                    mock.patch.object(cb, "check_deps", return_value=[]), \
+                    mock.patch.object(cb, "check_ci", return_value=[]), \
+                    mock.patch.object(cb, "check_code", return_value=[f(repo="src", rule="one")]), \
+                    mock.patch.dict(os.environ, {"NOTIFY": "stdout"}), \
+                    mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
+                cb.scan(notify=False)
+                cb.scan(notify=False)
+                report = next((data / "reports").glob("*.txt")).read_text()
+                state = json.loads((data / "state" / "findings.json").read_text())
+            self.assertIn("==== Fixed since the last run (0) ====", report)
+            self.assertIn("repository list: API rate limit", report)
+            self.assertEqual(len(state), 1, "the open finding must stay in the state")
+
 
 if __name__ == "__main__":
     unittest.main()

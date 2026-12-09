@@ -18,8 +18,12 @@ read -r -a CRED_FILES <<< "${CODEBRIEF_CRED_FILES:-$HOME/.claude/.credentials.js
 KEY_FILE=${CODEBRIEF_AUDIT_KEY_FILE:-$HOME/.config/codebrief/audit.key}
 [ -f "$KEY_FILE" ] && CRED_FILES+=("$KEY_FILE")
 
-rm -rf "$W" && mkdir -p "$W/repos"
-find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 -exec rm -rf {} +      # keep 3 weeks of clones
+# The clones are made read-only below, so a plain rm -rf cannot remove them: before 2026-12-09 a second run on the
+# same day audited the OLD clones (every git clone failed on the existing folder) and old work folders never went away.
+clear_dir() { [ -e "$1" ] || return 0; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; [ ! -e "$1" ]; }
+clear_dir "$W" || { log "cannot clear $W (old clones would be audited): stopping"; exit 1; }
+mkdir -p "$W/repos"
+find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 | while read -r old; do clear_dir "$old" || log "cannot remove $old"; done
 curl -fsS "https://api.github.com/orgs/$ORG/repos?type=public&per_page=100" \
   | python3 -c 'import json,sys; [print(r["name"]) for r in json.load(sys.stdin) if not r["archived"] and not r["fork"] and not r["private"]]' \
   > "$W/repos.txt" || { log "cannot list $ORG repos"; exit 1; }

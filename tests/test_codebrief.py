@@ -165,6 +165,14 @@ class WeeklyAudit(unittest.TestCase):
             _, agent = self.signed(tmp, {"date": "2026-12-13", "agent": "codex", "report": "r"}, "k" * 40)
             self.assertEqual(agent, "codex")
 
+    def test_plain_http_without_key_is_refused(self):
+        """Claude audit 2026-12-09: with AUDIT_KEY empty, anyone on the network path could fake the report."""
+        with mock.patch.object(cb, "AUDIT_URL", "http://192.0.2.10:8099/latest.json"), \
+                mock.patch.object(cb, "AUDIT_KEY", ""), \
+                mock.patch.object(cb.urllib.request, "urlopen", side_effect=AssertionError("fetched")):
+            with self.assertRaises(ValueError):
+                cb.weekly_audit()
+
     def test_forged_or_unsigned_report_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
@@ -233,6 +241,18 @@ class Drift(unittest.TestCase):
 
     def rules(self, synced=True):
         return sorted(f["rule"] for f in cb.check_drift("app", self.deployed, self.synced if synced else None))
+
+    def test_filter_driver_never_runs(self):
+        # Claude audit 2026-12-09: a filter driver in the deployed copy's own config ran on `git status`
+        marker = Path(self.tmp.name) / "PWNED"
+        (self.deployed / ".git" / "info").mkdir(exist_ok=True)
+        (self.deployed / ".git" / "info" / "attributes").write_text("*.py filter=evil\n")
+        sh("config", "filter.evil.clean", f"sh -c 'touch {marker}; cat'", cwd=self.deployed)
+        import time
+        time.sleep(1.1)
+        (self.deployed / "app.py").write_text("v9\n")                      # same size: git must read the content
+        cb.check_drift("app", self.deployed, self.synced)
+        self.assertFalse(marker.exists())
 
     def test_clean_copy_on_the_tip_is_quiet(self):
         self.assertEqual(self.rules(), [])

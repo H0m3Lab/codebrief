@@ -293,8 +293,14 @@ def drift_list():
 
 def git_home(path, *args):
     # A deployed copy usually belongs to another user (safe.directory) and is mounted read-only (no optional
-    # locks, so status never writes the index). Its own config may not start a program (fsmonitor); hooks are off.
-    return git("--no-optional-locks", "-c", "safe.directory=*", "-c", "core.fsmonitor=false", *args, cwd=path, timeout=120)
+    # locks, so status never writes the index). Its own config may not start a program: fsmonitor off, hooks off,
+    # and every filter driver it defines blanked (`git status` runs a filter's clean command on changed files;
+    # Claude audit 2026-12-09 found the old comment claimed more than it did). Proven: tests Drift.test_filter_driver_never_runs.
+    base = ["--no-optional-locks", "-c", "safe.directory=*", "-c", "core.fsmonitor=false"]
+    r = git(*base, "config", "--get-regexp", r"^filter\.", cwd=path, timeout=60)   # reading config runs nothing
+    names = dict.fromkeys(m.group(1) for line in r.stdout.splitlines() if (m := re.match(r"filter\.(.+)\.[A-Za-z]+ ", line)))
+    blank = [a for n in names for key in ("clean", "smudge", "process") for a in ("-c", f"filter.{n}.{key}=")]
+    return git(*base, *blank, *args, cwd=path, timeout=120)
 
 
 def changed_files(porcelain_z):
@@ -394,6 +400,10 @@ def weekly_audit():
     A run where every agent was skipped is reported once too, with the reasons.
     With AUDIT_KEY set, the file must match latest.json.sig (HMAC-SHA256 of its exact bytes, written by the runner),
     so someone on the network can neither fake a report nor hide one; an older date than one already shown is ignored."""
+    # without a key the report could be faked by anyone on the path of a plain-http fetch (Claude audit 2026-12-09)
+    host = (urllib.parse.urlsplit(AUDIT_URL).hostname or "").lower()
+    if not AUDIT_KEY and AUDIT_URL.lower().startswith("http://") and host not in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("AUDIT_URL is plain http and AUDIT_KEY is empty: set AUDIT_KEY (or use https)")
     with urllib.request.urlopen(AUDIT_URL, timeout=20) as r:
         raw = r.read(2_000_000)
     if AUDIT_KEY:

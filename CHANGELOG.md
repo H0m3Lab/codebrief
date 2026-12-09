@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Drift check: `git status` in a deployed copy still ran a filter driver defined in that copy's own config (the
+  comment said its config could not start a program). Every filter it defines is now blanked for Codebrief's git
+  calls (test with a planted driver).
+- A plain-http `AUDIT_URL` without `AUDIT_KEY` is refused: anyone on the network path could have faked the weekly
+  audit section. (Both: Claude weekly audit 2026-12-09.)
 - Weekly audit runner: Claude was allowed `Read` for every path except the home folder, so a prompt injection in an
   audited repo could make it quote any file the service user can read. It may now read only the repos (Grep and Glob
   included). Proven with a marker file next to the repos: read before, blocked after. Codex keeps its profile (a

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="Codebrief logo" width="120"></p>
+
 # Codebrief
 
 A daily security brief for your own code. Codebrief checks your git repositories every morning and sends

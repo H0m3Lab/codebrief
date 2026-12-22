@@ -13,6 +13,12 @@ It only reads: it never changes code, opens pull requests or deploys.
 
   codebrief.py scan [--no-notify]   one scan now (--no-notify prints the report instead of sending it)
 """
+# Called by: entrypoint.sh (once a day), or by hand with `docker compose run --rm codebrief scan`.
+# Reads:     environment settings, /config (ignore.txt, extra rules), the repositories, deployed copies named in DRIFT.
+# Writes:    DATA only: repos/ (working copies), state/ (findings, lock, audits already shown), reports/, audits/.
+# Talks to:  the GitHub API, git remotes, osv-scanner's vulnerability service, AUDIT_URL, and the notifiers in NOTIFY.
+# Untrusted: everything inside a scanned repository, the scanners' output about it, and the weekly audit file.
+# The text at the top of this file is also the command's help output.
 import fcntl
 import hashlib
 import hmac
@@ -33,6 +39,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
 
+# --- Settings (all from the environment; .env.example explains them) ---
 VERSION = "0.1.0"
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 CHECKS = ("secrets", "deps", "code", "ci")
@@ -54,6 +61,7 @@ AUDIT_KEY = env("AUDIT_KEY")   # optional: shared key; then latest.json must car
 DRIFT = env("DRIFT")           # optional: name=/path list of deployed working copies, mounted read-only (see README)
 TOOL_TIMEOUT = int(env("TOOL_TIMEOUT", "900") or 900)
 GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
+# The lowest CVSS score that counts for each SEVERITY setting.
 CVSS_FLOOR = {"CRITICAL": 9.0, "HIGH": 7.0, "MEDIUM": 4.0, "LOW": 0.1}
 
 
@@ -73,6 +81,7 @@ def github(path):
         return json.loads(r.read().decode())
 
 
+# A repo that appears in both the organization and REPOS is scanned once. Raises when GitHub cannot be reached.
 def repo_list():
     """[(name, clone_url, github_slug_or_None)] from GITHUB_ORG (public, not archived, not forks) and REPOS."""
     out = {}
@@ -98,6 +107,7 @@ def repo_list():
 
 # Children (git and the scanners) read hostile repository content, so they get only what they need to run: never
 # SMTP_PASS, GITHUB_TOKEN, NTFY_TOKEN, AUDIT_KEY or any other setting of ours.
+# Proven: tests/test_codebrief.py ChildEnvironment (scanner and git).
 CHILD_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
                   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
                   "SEMGREP_SEND_METRICS", "SEMGREP_ENABLE_VERSION_CHECK")
@@ -107,6 +117,7 @@ def child_env(**extra):
     return {**{k: os.environ[k] for k in CHILD_ENV_KEYS if k in os.environ}, **extra}
 
 
+# Run git and return the finished process; the caller checks returncode. A timeout raises TimeoutExpired.
 def git(*args, cwd=None, timeout=600):
     # hooks never run on clone/fetch; still: no hooks, no system config, no prompts. Submodules are never fetched.
     return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
@@ -153,6 +164,8 @@ def run_tool(cmd, cwd=None, ok_codes=(0,), empty_is_error=False):
     return p.stdout
 
 
+# Secrets anywhere in the history. gitleaks hides the values (--redact) and only place and rule are copied from its
+# result. Proven: tests/test_codebrief.py Secrets.test_secret_value_never_reaches_the_report.
 def check_secrets(repo, path):
     with tempfile.NamedTemporaryFile(suffix=".json") as tmp:
         run_tool(["gitleaks", "git", "--no-banner", "--redact", "--exit-code", "0", "--log-level", "error",
@@ -170,6 +183,7 @@ def check_secrets(repo, path):
     return out
 
 
+# "v1.2.3-beta4" -> (1, 2, 3, 4): only the first four numbers count, enough to put versions in order.
 def vtuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or "")[:4])
 
@@ -188,6 +202,8 @@ def cvss_score(vector_or_score):
         return None
 
 
+# Known vulnerabilities in lock files, at or above SEVERITY. The scanner groups several ids for the same problem;
+# one finding per group. A group without a score is left out.
 def check_deps(repo, path):
     raw = run_tool(["osv-scanner", "scan", "source", "--recursive", "--format", "json", str(path)],
                    ok_codes=(0, 1, 128))   # 1 = vulnerabilities found, 128 = no lock files
@@ -220,6 +236,8 @@ def check_deps(repo, path):
     return out
 
 
+# Risky patterns: the bundled rules plus optional own rules. Semgrep always prints JSON, so empty output counts as a
+# failed check and not as "nothing found". A finding's fix text comes from the rule file.
 def check_code(repo, path):
     configs = ["--config", str(RULES)]
     if EXTRA_RULES.is_dir():
@@ -257,6 +275,8 @@ def unpinned_actions(text):
     return out
 
 
+# Actions that are not pinned, and a failed last run on the default branch. slug = "owner/name" on GitHub; None
+# (another host) skips the run check. Raises when the GitHub API fails, so the old findings stay.
 def check_ci(repo, path, slug):
     out = []
     wf = path / ".github" / "workflows"
@@ -294,8 +314,9 @@ def drift_list():
 def git_home(path, *args):
     # A deployed copy usually belongs to another user (safe.directory) and is mounted read-only (no optional
     # locks, so status never writes the index). Its own config may not start a program: fsmonitor off, hooks off,
-    # and every filter driver it defines blanked (`git status` runs a filter's clean command on changed files;
-    # Claude audit 2026-12-09 found the old comment claimed more than it did). Proven: tests Drift.test_filter_driver_never_runs.
+    # and every filter driver it defines blanked (`git status` runs a filter's clean command on changed files).
+    # Proven: tests/test_codebrief.py Drift.test_filter_driver_never_runs (filters) and
+    # Drift.test_repo_config_cannot_start_a_program (fsmonitor). Hooks off: (untested).
     base = ["--no-optional-locks", "-c", "safe.directory=*", "-c", "core.fsmonitor=false"]
     r = git(*base, "config", "--get-regexp", r"^filter\.", cwd=path, timeout=60)   # reading config runs nothing
     names = dict.fromkeys(m.group(1) for line in r.stdout.splitlines() if (m := re.match(r"filter\.(.+)\.[A-Za-z]+ ", line)))
@@ -363,6 +384,7 @@ def load_ignores():
     return [ln.split("#", 1)[0].strip() for ln in IGNORE_FILE.read_text().splitlines() if ln.split("#", 1)[0].strip()]
 
 
+# Proven: tests/test_codebrief.py Compare (new/open/fixed, and test_failed_check_keeps_old_findings).
 def compare(prev, current, failed):
     """Split into new / open / fixed. A finding from a check that failed this run is carried over, not 'fixed'.
     prev: {key: finding}, current: [finding], failed: {(repo, check)}. Returns (new, still, fixed, state)."""
@@ -400,7 +422,9 @@ def weekly_audit():
     A run where every agent was skipped is reported once too, with the reasons.
     With AUDIT_KEY set, the file must match latest.json.sig (HMAC-SHA256 of its exact bytes, written by the runner),
     so someone on the network can neither fake a report nor hide one; an older date than one already shown is ignored."""
-    # without a key the report could be faked by anyone on the path of a plain-http fetch (Claude audit 2026-12-09)
+    # Without a key, anyone on the path of a plain-http fetch could fake the report, so that setup is refused.
+    # Proven: tests/test_codebrief.py WeeklyAudit.test_plain_http_without_key_is_refused; the signature and replay checks
+    # below: test_forged_or_unsigned_report_is_refused, test_older_date_never_shown_after_a_newer_one.
     host = (urllib.parse.urlsplit(AUDIT_URL).hostname or "").lower()
     if not AUDIT_KEY and AUDIT_URL.lower().startswith("http://") and host not in ("localhost", "127.0.0.1", "::1"):
         raise ValueError("AUDIT_URL is plain http and AUDIT_KEY is empty: set AUDIT_KEY (or use https)")
@@ -436,6 +460,7 @@ def weekly_audit():
     return lines, agent or "none"
 
 
+# The plain-text report. Problems (checks that did not run) get their own section, so they never look like a clean result.
 def build_report(new, still, fixed, checked, problems, first_run, audit_lines=()):
     lines = [f"Codebrief {VERSION} for {LABEL}, {datetime.now():%Y-%m-%d}. Nothing was changed."]
     if first_run:
@@ -452,6 +477,7 @@ def build_report(new, still, fixed, checked, problems, first_run, audit_lines=()
 
 # ---------------------------------------------------------------- delivery
 
+# Returns True only when every channel worked. smtplib and urllib are used, so no secret is ever an argument of a program.
 def deliver(subject, text):
     """NOTIFY = comma list of smtp, ntfy, webhook, stdout. Secrets never go on a command line."""
     ok = True
@@ -507,9 +533,12 @@ def send_mail(subject, text):
 
 # ---------------------------------------------------------------- main
 
+# One full scan: sync every repo, run the checks, compare with the last run, save, report. A failing check is written down
+# in problems/failed and the scan goes on. Returns 0, or 1 when a channel failed.
 def scan(notify=True):
     (DATA / "state").mkdir(parents=True, exist_ok=True)
     (DATA / "reports").mkdir(parents=True, exist_ok=True)
+    # Only one scan at a time: two would overwrite each other's working copies and state.
     lock = open(DATA / "state" / "lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -554,6 +583,7 @@ def scan(notify=True):
         drift = drift_list()
     except ValueError as e:
         drift, problems = [], problems + [f"drift: {e}"]
+    # --- Deployed copies: compared with the published copy that was just synced ---
     synced_ok = {n for n, _, _ in repos} - sync_failed
     for name, path in drift:
         repo_copy = DATA / "repos" / name
@@ -569,6 +599,7 @@ def scan(notify=True):
             problems.append(f"{name} drift: {e}")
     new, still, fixed, state = compare(prev, current, failed)
     if first_run:
+        # On the first run everything would be NEW; list it as open instead.
         still, new = still + new, []
     audit_lines, audit_agent = [], None
     if AUDIT_URL:
@@ -577,6 +608,8 @@ def scan(notify=True):
         except Exception as e:
             problems.append(f"weekly audit pickup: {e}")
     text = build_report(new, still, fixed, checked, problems, first_run, audit_lines)
+    # Save the state through a temp file and a rename, so a crash never leaves half a file. This happens before
+    # delivery and also with --no-notify: a scan printed by hand uses up the NEW marks.
     tmp = state_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
     tmp.replace(state_file)
@@ -593,6 +626,8 @@ def scan(notify=True):
         print(subject + "\n" + text)
         return 0
     ok = deliver(subject, text)
+    # The heartbeat means "the scan ran and the report went out". It is also sent when the report lists problems. A failed
+    # heartbeat is only logged.
     if ok and env("HEARTBEAT_URL"):
         try:
             urllib.request.urlopen(env("HEARTBEAT_URL"), timeout=10).read()
@@ -601,6 +636,7 @@ def scan(notify=True):
     return 0 if ok else 1
 
 
+# Command line: scan [--no-notify] or version. Anything else prints the help and returns 2.
 def main(argv):
     if argv[:1] == ["scan"]:
         return scan(notify="--no-notify" not in argv)

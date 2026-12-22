@@ -6,11 +6,16 @@ usage: leak_guard.py REPORT [CREDENTIAL_FILE_OR_DIR ...]   exit 0 = clean, 3 = w
 The agents read repository content that someone else may have written. If that content talks an agent into
 reading its login files, the values must not reach the report, which is published (email, LAN page).
 """
+# Called by weekly-audit.sh after each agent, before the report is copied anywhere. It only reads: the report
+# (untrusted) and the login files named on the command line. A match prints which kind it was, never the value.
+# Proven: tests/test_leak_guard.py. Not caught: a value the agent changed first (split up, encoded).
+# The text at the top of this file is also the command's help output.
 import json
 import os
 import re
 import sys
 
+# Shorter strings ("chatgpt", an account name) are not secrets and would block normal reports.
 MIN_LEN = 16
 TOKEN_SHAPES = [
     (r"sk-ant-[A-Za-z0-9_-]{20,}", "Anthropic key/token"),
@@ -23,6 +28,7 @@ TOKEN_SHAPES = [
 ]
 
 
+# Every string inside a JSON value, names of fields included.
 def strings_in(obj):
     if isinstance(obj, str):
         yield obj
@@ -35,6 +41,8 @@ def strings_in(obj):
             yield from strings_in(v)
 
 
+# Web addresses and paths are left out: they are in login files too, but a report may quote them. A file that is
+# missing, unreadable or over 2 MB is skipped without a message, so only the token shapes protect it.
 def secret_values(paths):
     """Every string of MIN_LEN+ characters in the credential files (JSON values, or whole lines of other files)."""
     found = set()
@@ -61,6 +69,7 @@ def secret_values(paths):
     return found
 
 
+# The reason to withhold the report, or None when it is clean.
 def check(report, secrets):
     for s in secrets:
         if s in report:

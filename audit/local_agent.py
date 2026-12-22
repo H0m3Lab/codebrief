@@ -13,6 +13,8 @@ Settings (environment): CODEBRIEF_LOCAL_URL (required), CODEBRIEF_LOCAL_MODEL, C
 CODEBRIEF_LOCAL_TIMEOUT (seconds per request, 1800). Any failed request fails the run, so the week is skipped with
 the reason instead of publishing a partial audit.
 """
+# Called by weekly-audit.sh for the agent "local". Untrusted: every file in the repositories and the model's answer.
+# The text at the top of this file is also the command's help output.
 import json
 import os
 import re
@@ -26,6 +28,8 @@ MAX_FILE = 200_000
 ROW = re.compile(r"^\|\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*\|")
 
 
+# Too big, binary and non-UTF-8 files are left out without a message. The symlink check stops a repository from pulling
+# in a file from outside. Proven: tests/test_local_agent.py test_only_regular_text_files_inside_the_repo_are_sent.
 def repo_files(repo):
     """[(relative path, text)] of the regular text files inside repo, in a stable order. Symlinks are never followed."""
     root = repo.resolve()
@@ -66,6 +70,7 @@ def parts(files, limit):
     return out
 
 
+# One request to the model; returns its answer text. Any error is raised and ends the run in main().
 def ask(url, model, system, user, timeout):
     body = {"model": model, "stream": False, "temperature": 0,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
@@ -75,6 +80,7 @@ def ask(url, model, system, user, timeout):
     return str(data["choices"][0]["message"]["content"] or "")
 
 
+# Only table rows and question bullets are kept, with a length cap, so chatter never reaches the report.
 def sections(answer):
     """(finding rows, question bullets) from one answer; everything else is dropped."""
     rows, questions, where = [], [], None
@@ -90,6 +96,7 @@ def sections(answer):
     return rows, questions
 
 
+# Every repo in turn, then one merged report. Nothing is printed to stdout until all requests worked.
 def main(argv):
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)

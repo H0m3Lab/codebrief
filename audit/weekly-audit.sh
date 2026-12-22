@@ -3,29 +3,35 @@
 # whose agent CLIs are signed in.
 # One agent per run, rotating claude -> codex -> agy (-> local when enabled). Reads only fresh clones of the
 # PUBLIC repos of CODEBRIEF_ORG from GitHub; nothing else. The agent runs read-only; findings are proven by a fixer later.
+# Writes:    $B/work/<date> (clones, prompt, raw output), $B/results (reports, log, whose turn it was), $B/public
+#            (latest.json and its signature, which Codebrief fetches through AUDIT_URL)
+# Untrusted: everything in the clones. It can try to talk the agent into reading or leaking files, which is why each
+#            agent is boxed in below and its report goes through leak_guard.py before it is published.
 set -uo pipefail
 B=${CODEBRIEF_AUDIT_DIR:-/srv/codebrief-audit}; ORG=${CODEBRIEF_ORG:-H0m3Lab}
 AGENTS=(claude codex agy)
 [ -f "$B/local-model.enabled" ] && AGENTS+=(local)          # turn on when the local model is ready (needs CODEBRIEF_LOCAL_URL)
 D=$(date +%F); W=$B/work/$D; OUT=$B/results; PUB=$B/public
+# Only one run at a time; the second one leaves quietly.
 exec 9>"$B/work/.lock"; flock -n 9 || { echo "already running"; exit 0; }
 log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/weekly.log"; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 # the agents' own login FILES (default locations; CODEBRIEF_CRED_FILES = space-separated list to override). Never a whole
-# agent folder: Antigravity keeps its conversation history (repo text) in ~/.gemini, so naming that folder withheld every
-# report that quoted code (2026-12-09).
+# agent folder: Antigravity keeps its conversation history (repo text) in ~/.gemini, so naming that folder would withhold
+# every report that quotes code. Proven: tests/test_runner_cleanup.py LeakGuardFiles.
 read -r -a CRED_FILES <<< "${CODEBRIEF_CRED_FILES:-$HOME/.claude/.credentials.json $HOME/.codex/auth.json $HOME/.gemini/antigravity-cli/antigravity-oauth-token $HOME/.config/antigravity/credential-user-scope}"
 # optional signing key for latest.json (Codebrief's AUDIT_KEY). It lives in the home folder, which every agent is
 # denied, and the leak guard also checks reports for it.
 KEY_FILE=${CODEBRIEF_AUDIT_KEY_FILE:-$HOME/.config/codebrief/audit.key}
 [ -f "$KEY_FILE" ] && CRED_FILES+=("$KEY_FILE")
 
-# The clones are made read-only below, so a plain rm -rf cannot remove them: before 2026-12-09 a second run on the
-# same day audited the OLD clones (every git clone failed on the existing folder) and old work folders never went away.
+# The clones are made read-only below, so a plain rm -rf cannot remove them: make them writable first. Without this a
+# second run on the same day would audit the old clones. Proven: tests/test_runner_cleanup.py ClearDir.
 clear_dir() { [ -e "$1" ] || return 0; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; [ ! -e "$1" ]; }
 clear_dir "$W" || { log "cannot clear $W (old clones would be audited): stopping"; exit 1; }
 mkdir -p "$W/repos"
 find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 | while read -r old; do clear_dir "$old" || log "cannot remove $old"; done
+# --- Fresh clones of the public repos (first 100). A clone that fails is logged and the run goes on without it ---
 curl -fsS "https://api.github.com/orgs/$ORG/repos?type=public&per_page=100" \
   | python3 -c 'import json,sys; [print(r["name"]) for r in json.load(sys.stdin) if not r["archived"] and not r["fork"] and not r["private"]]' \
   > "$W/repos.txt" || { log "cannot list $ORG repos"; exit 1; }
@@ -36,6 +42,7 @@ done < "$W/repos.txt"
 # Antigravity has no listing or search tool (and its shell could read the whole disk, so it stays off): give it a list
 find "$W/repos" -path '*/.git' -prune -o -type f -printf '%P\n' | sort > "$W/repos/FILES.txt"
 chmod -R a-w "$W/repos"                                                   # read-only for the agent too
+# --- The prompt: fixed rules and answer format, then the organization's own AUDIT.md ---
 AUDIT=$W/repos/.github/AUDIT.md
 [ -f "$AUDIT" ] || { log "AUDIT.md missing"; exit 1; }
 
@@ -97,6 +104,7 @@ You have no shell and no search tool here: FILES.txt lists every file; read them
             timeout "${CODEBRIEF_LOCAL_HOURS:-12}h" python3 "$HERE/local_agent.py" "$W/repos" "$W/prompt.md" \
               > "$W/report.md" 2> "$W/$a.err"; rc=$? ;;
   esac
+  # Usable = the agent ended well and wrote the Findings section. Everything else counts as skipped.
   [ "$rc" = 0 ] && grep -q '^## Findings' "$W/report.md" 2>/dev/null || return 1
   # the report gets published: withhold it if it carries the agents' own logins or anything token-shaped
   local why
@@ -107,6 +115,8 @@ You have no shell and no search tool here: FILES.txt lists every file; read them
   fi
 }
 
+# --- Whose turn: start after the agent that delivered last time and go around once. The first usable report wins; the
+# others are listed as skipped, with the end of their error output (printable characters only) ---
 last=$(cat "$OUT/rotation" 2>/dev/null || echo -1)
 n=${#AGENTS[@]}; used=""; skipped=()
 for i in $(seq 1 "$n"); do
@@ -125,6 +135,7 @@ open(sys.argv[2] + ".sig.tmp", "w").write(sig + "\n")
 os.replace(sys.argv[2] + ".sig.tmp", sys.argv[2] + ".sig")' "$KEY_FILE" "$PUB/latest.json"
 }
 
+# --- Publish: latest.json is written and signed also when no agent delivered, so the reader sees why ---
 if [ -z "$used" ]; then
   log "no agent produced a report"
   python3 - "$PUB/latest.json" "$D" "${skipped[@]}" <<'PY'

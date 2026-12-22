@@ -1,5 +1,7 @@
 # Codebrief rules for JavaScript/TypeScript, from H0m3Lab AUDIT.md step 3.
 # Test cases: javascript.js (`semgrep --test rules/`).
+# Loaded by check_code() in codebrief.py. "message" is the text of the finding and "metadata.fix" its fix line; the rule
+# id is part of the finding's key, so renaming a rule shows its old findings as fixed and then as new.
 rules:
   - id: js-queue-without-catch
     languages: [javascript, typescript]

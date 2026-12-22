@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Docs
+- Plain-English code comments, section by section (no code changes).
+
 ### Security
 - Drift check: `git status` in a deployed copy still ran a filter driver defined in that copy's own config (the
   comment said its config could not start a program). Every filter it defines is now blanked for Codebrief's git

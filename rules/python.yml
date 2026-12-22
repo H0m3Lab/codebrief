@@ -1,5 +1,7 @@
 # Codebrief rules for Python, from H0m3Lab AUDIT.md step 3.
 # Each rule has must-flag (ruleid) and must-stay-quiet (ok) cases in python.py: `semgrep --test rules/`.
+# Loaded by check_code() in codebrief.py. "message" is the text of the finding and "metadata.fix" its fix line; the rule
+# id is part of the finding's key, so renaming a rule shows its old findings as fixed and then as new.
 rules:
   - id: py-write-route-before-auth
     languages: [python]

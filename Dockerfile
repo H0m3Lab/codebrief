@@ -14,10 +14,12 @@ RUN curl -fsSL -o /usr/local/bin/osv-scanner "https://github.com/google/osv-scan
  && echo "${OSV_SHA256}  /usr/local/bin/osv-scanner" | sha256sum -c - && chmod 755 /usr/local/bin/osv-scanner
 ARG SEMGREP_VERSION=1.188.0
 RUN pip install --no-cache-dir "semgrep==${SEMGREP_VERSION}"
+# A normal user (uid 1000): the scanners read hostile files and never need root. /data must be writable for this uid.
 RUN useradd -u 1000 -m -d /home/codebrief codebrief && mkdir -p /data && chown codebrief /data
 COPY codebrief.py entrypoint.sh /app/
 COPY rules /app/rules
 RUN chmod 755 /app/entrypoint.sh /app/codebrief.py
 USER codebrief
+# No usage reports and no update check: semgrep only runs the local rules.
 ENV SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0 PYTHONUNBUFFERED=1
 ENTRYPOINT ["/app/entrypoint.sh"]

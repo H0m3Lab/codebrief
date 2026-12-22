@@ -51,6 +51,13 @@ class LeakGuard(unittest.TestCase):
                 big.write_text("{}")
                 self.assertEqual(lg.main(["x", str(rep), str(big)]), 3)
 
+    def test_folder_that_cannot_be_listed_withholds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = Path(tmp) / "report.md"
+            rep.write_text("## Findings\n")
+            with mock.patch("os.scandir", side_effect=PermissionError(13, "no", str(tmp))):
+                self.assertEqual(lg.main(["x", str(rep), str(tmp)]), 3)
+
     def test_short_values_and_paths_do_not_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self.run_guard(tmp, "## Findings\naccount short, see /home/user/.codex\n"), 0)

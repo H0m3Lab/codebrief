@@ -50,10 +50,14 @@ def secret_values(paths):
     files = []
     for p in paths:
         if os.path.isdir(p):
-            for root, _, names in os.walk(p):
+            def refuse(e):
+                raise ValueError(f"{os.path.basename(e.filename or p)} could not be opened")
+            for root, _, names in os.walk(p, onerror=refuse):
                 files += [os.path.join(root, n) for n in names]
         elif os.path.isfile(p):
             files.append(p)
+        elif os.path.lexists(p):
+            raise ValueError(f"{os.path.basename(p)} is not a normal file")
     for f in files:
         try:
             if os.path.getsize(f) > 2_000_000:

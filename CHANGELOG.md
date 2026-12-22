@@ -8,10 +8,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.2.0] - 2026-12-22
 
+### Security
+- A scanned repository could stop every scan with a workflow file that is a link to `/dev/zero`. Links are skipped now.
+- A line break in a file name could add a made-up section to the report.
+- Weekly audit runner: the error output of a skipped agent is published too, and now goes through the leak guard. A login
+  folder that can't be opened withholds the report.
+
 ### Changed
 - What counts as known (the NEW marks and the weekly audit) is saved only once the report was delivered. A failed mail, or
   a scan printed with `--no-notify`, no longer uses them up.
-- Two repositories with the same name under different owners get their own folder and name (`owner__name`).
+- Two repositories with the same name under different owners get their own folder and name (`owner__name`). If you have
+  such a pair, its findings show once as fixed and once as new.
+- The report names a repository's own scanner settings (`.gitleaksignore`, `.semgrepignore`, ...), because they can hide
+  findings.
 - The heartbeat is not sent when no repository could be checked at all.
 - `docker stop` is immediate, and the container has a health check (can it write its data folder?).
 

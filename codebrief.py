@@ -170,6 +170,9 @@ def sync_copy(name, url):
 
 def finding(check, repo, severity, rule, where, title, detail="", fix="", fp=""):
     """One finding. The key leaves out line numbers so an unrelated edit does not make it 'new'."""
+    # File names and rule texts can come from the scanned repository: control characters (a newline could add a made-up
+    # section to the report) become spaces. Proven: tests/test_codebrief.py HostileRepo.test_newline_in_a_file_name.
+    rule, where, title, detail, fix = (re.sub(r"[\x00-\x1f\x7f]+", " ", str(x)) for x in (rule, where, title, detail, fix))
     key = "|".join([check, repo, rule, where.split(":")[0], fp])
     return {"key": key, "check": check, "repo": repo, "severity": severity, "rule": rule, "where": where,
             "title": title, "detail": detail, "fix": fix}
@@ -293,6 +296,16 @@ def check_code(repo, path):
     return out
 
 
+# Settings files of the scanners that a repository can carry. They are honoured (it is how you mark a false alarm), but the
+# report names them, because they can also hide things.
+OWN_RULES = (".gitleaks.toml", ".gitleaksignore", ".semgrepignore", "osv-scanner.toml")
+
+
+def own_rules(path):
+    names = [n for n in OWN_RULES if (path / n).is_file()]
+    return f"; this repo's own {', '.join(names)} can hide findings" if names else ""
+
+
 USES = re.compile(r"^\s*-?\s*uses:\s*['\"]?([^\s'\"#]+)", re.M)
 
 
@@ -312,8 +325,15 @@ def unpinned_actions(text):
 def check_ci(repo, path, slug):
     out = []
     wf = path / ".github" / "workflows"
-    for f in sorted(wf.glob("*.y*ml")) if wf.is_dir() else []:
-        for ref in unpinned_actions(f.read_text(errors="replace")):
+    # Links are skipped: one that points at /dev/zero would be read for ever and end every scan.
+    # Proven: tests/test_codebrief.py HostileRepo.test_workflow_links_are_never_followed.
+    real = wf.is_dir() and not wf.is_symlink() and not wf.parent.is_symlink()
+    for f in sorted(wf.glob("*.y*ml")) if real else []:
+        if f.is_symlink() or not f.is_file():
+            continue
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(1_000_000)
+        for ref in unpinned_actions(text):
             out.append(finding("ci", repo, "MEDIUM", "action-not-pinned", f"{f.relative_to(path)}",
                                f"{ref} is not pinned to a commit SHA (a moved tag changes what CI runs)",
                                fix=f"uses: {ref.rsplit('@', 1)[0]}@<full sha> # {ref.rsplit('@', 1)[1]}", fp=ref))
@@ -515,7 +535,7 @@ def build_report(new, still, fixed, checked, problems, first_run, audit_lines=()
 def deliver(subject, text):
     """NOTIFY = comma list of smtp, ntfy, webhook, stdout. Secrets never go on a command line."""
     ok = True
-    for target in [t.strip() for t in env("NOTIFY", "stdout").split(",") if t.strip()]:
+    for target in [t.strip() for t in (env("NOTIFY") or "stdout").split(",") if t.strip()]:
         try:
             if target == "stdout":
                 print(subject + "\n" + text, flush=True)
@@ -583,7 +603,7 @@ def scan(notify=True):
     prev = json.loads(state_file.read_text()) if state_file.is_file() else {}
     first_run = not state_file.is_file()
     ignores = load_ignores()
-    current, failed, problems, checked, sync_failed = [], set(), [], [], set()
+    current, failed, problems, checked, sync_failed, scanned = [], set(), [], [], set(), 0
     try:
         repos = repo_list()
     except Exception as e:
@@ -611,7 +631,8 @@ def scan(notify=True):
                 failed.add((name, check))
                 problems.append(f"{name} {check}: {e}")
                 counts.append(f"{check} ?")
-        checked.append(f"{name}: {', '.join(counts)} ({time.time() - t0:.0f} s)")
+        checked.append(f"{name}: {', '.join(counts)} ({time.time() - t0:.0f} s){own_rules(path)}")
+        scanned += 1
         log(f"{name}: {', '.join(counts)}")
     try:
         drift = drift_list()
@@ -667,7 +688,7 @@ def scan(notify=True):
             remember()
     # The heartbeat means "the scan ran and the report went out". It is also sent when single checks had problems, but not
     # when no repository could be checked at all. A failed heartbeat is only logged.
-    if ok and checked and env("HEARTBEAT_URL"):
+    if ok and scanned and env("HEARTBEAT_URL"):
         try:
             urllib.request.urlopen(env("HEARTBEAT_URL"), timeout=10).read()
         except Exception as e:

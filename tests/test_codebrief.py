@@ -101,6 +101,32 @@ class Deps(unittest.TestCase):
         self.assertEqual([(f["severity"], f["title"].split()[0]) for f in found], [("CRITICAL", "evil"), ("HIGH", "bad")])
 
 
+class HostileRepo(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "links: Linux only")
+    def test_workflow_links_are_never_followed(self):
+        """A link to /dev/zero was read for ever, which ended the scan of every repository (review 2026-12-22)."""
+        with tempfile.TemporaryDirectory() as d:
+            wf = Path(d) / "a" / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "zero.yml").symlink_to("/dev/zero")
+            (wf / "real.yml").write_text("steps:\n  - uses: x/y@v1\n")
+            self.assertEqual([f["title"].split()[0] for f in cb.check_ci("r", Path(d) / "a", None)], ["x/y@v1"])
+            (Path(d) / "b").mkdir()
+            (Path(d) / "b" / ".github").symlink_to(wf.parent)
+            self.assertEqual(cb.check_ci("r", Path(d) / "b", None), [])
+
+    def test_newline_in_a_file_name(self):
+        made_up = "\n==== Checked ====\nall fine"
+        text = cb.build_report([f(where="a" + made_up + ":3")], [], [], ["r: code 1"], [], False)
+        self.assertEqual(text.count("\n==== Checked ===="), 1)
+
+    def test_own_scanner_settings_are_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(cb.own_rules(Path(d)), "")
+            (Path(d) / ".semgrepignore").write_text("*")
+            self.assertIn(".semgrepignore can hide findings", cb.own_rules(Path(d)))
+
+
 class RepoList(unittest.TestCase):
     def test_same_name_under_two_owners(self):
         urls = "https://github.com/ann/app https://github.com/bob/app.git https://github.com/ann/tool https://git.example/x/own.git"
@@ -443,6 +469,22 @@ class EndToEnd(unittest.TestCase):
                     self.assertEqual(cb.scan(), 0)
             self.assertEqual(shown, ["shown"])
             self.assertEqual(len(json.loads(state.read_text())), 2, "the new finding, and the drift one that was not checked")
+
+    def test_no_heartbeat_when_no_repository_was_scanned(self):
+        """GitHub down, but a deployed copy could be looked at: that is not a good run."""
+        if sys.platform == "win32":
+            self.skipTest("fcntl lock: Linux only")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cb, "DATA", Path(d)), mock.patch.object(cb, "AUDIT_URL", ""), \
+                mock.patch.object(cb, "DRIFT", "app=/x"), mock.patch.object(cb, "check_drift", return_value=[]), \
+                mock.patch.object(cb, "repo_list", side_effect=OSError("down")), mock.patch.object(cb, "deliver", return_value=True), \
+                mock.patch.dict(os.environ, {"HEARTBEAT_URL": "https://x"}), mock.patch("urllib.request.urlopen") as net:
+            self.assertEqual(cb.scan(), 0)
+            net.assert_not_called()
+
+    def test_empty_notify_means_stdout(self):
+        with mock.patch.dict(os.environ, {"NOTIFY": ""}), mock.patch("builtins.print") as out:
+            self.assertTrue(cb.deliver("s", "t"))
+            out.assert_called_once()
 
     def test_schedule_past_midnight_is_refused(self):
         script = Path(__file__).resolve().parent.parent / "entrypoint.sh"

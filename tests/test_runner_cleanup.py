@@ -57,5 +57,23 @@ class LeakGuardFiles(unittest.TestCase):
             self.assertRegex(e, r"\.(json|key)$|oauth-token$|credential-user-scope$", e)
 
 
+class SkippedReason(unittest.TestCase):
+    """The end of a skipped agent's error output is published, so it goes through the leak guard (review 2026-12-22)."""
+
+    def reason(self, err):
+        fn = re.search(r"^why_skipped\(\) \{.*?^\}$", SCRIPT.read_text(), re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "codex.err").write_text(err)
+            r = subprocess.run(["bash", "-c", fn + "\nCRED_FILES=(); why_skipped codex"], capture_output=True, text=True,
+                               env={**os.environ, "W": tmp, "HERE": str(SCRIPT.parent)})
+        return r.stdout.strip()
+
+    def test_normal_error_is_shown(self):
+        self.assertEqual(self.reason("quota reached\n"), "quota reached")
+
+    def test_token_is_withheld(self):
+        self.assertEqual(self.reason("here: ghp_" + "c" * 36), "its error output was withheld")   # guard:allow gitleaks:allow
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -118,13 +118,20 @@ You have no shell and no search tool here: FILES.txt lists every file; read them
 
 # --- Whose turn: start after the agent that delivered last time and go around once. The first usable report wins; the
 # others are listed as skipped, with the end of their error output (printable characters only) ---
+# That output gets published too, and an agent can be talked into printing a file there: same leak check as the report.
+# Proven: tests/test_runner_cleanup.py SkippedReason.
+why_skipped() {   # $1 = agent
+  local t="$W/$1.err"
+  python3 "$HERE/leak_guard.py" "$t" "${CRED_FILES[@]}" >/dev/null 2>&1 || { echo "its error output was withheld"; return; }
+  tail -c 300 "$t" | tr '\n' ' ' | sed 's/[^[:print:]]//g'
+}
 last=$(cat "$OUT/rotation" 2>/dev/null || echo -1)
 n=${#AGENTS[@]}; used=""
 for i in $(seq 1 "$n"); do
   idx=$(( (last + i) % n )); a=${AGENTS[$idx]}
   log "trying $a"
   if run_agent "$a"; then used=$a; echo "$idx" > "$OUT/rotation"; break; fi
-  skipped+=("$a: $(tail -c 300 "$W/$a.err" 2>/dev/null | tr '\n' ' ' | sed 's/[^[:print:]]//g')")
+  skipped+=("$a: $(why_skipped "$a")")
   log "skipped $a"
 done
 sign() {   # latest.json.sig = HMAC-SHA256 of latest.json's exact bytes; Codebrief checks it when AUDIT_KEY is set

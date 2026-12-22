@@ -130,7 +130,7 @@ def main(argv):
             rows += r
             questions += q
         clean.append(f"- {repo.name}: read by the local model in {len(chunks)} part(s)"
-                     + (f"; NOT read (too big or not plain text): {', '.join(skipped[:10])}"
+                     + (f"; NOT read (too big or not plain text): {', '.join(re.sub(r'[^ -~]|[|]', '?', s) for s in skipped[:10])}"
                         + (f" and {len(skipped) - 10} more" if len(skipped) > 10 else "") if skipped else ""))
     print("## Findings\n| Severity | Repo | File:line | Defect | Evidence (code path) | Fix |\n|---|---|---|---|---|---|")
     print("\n".join(rows))

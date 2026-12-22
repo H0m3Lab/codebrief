@@ -41,8 +41,9 @@ def strings_in(obj):
             yield from strings_in(v)
 
 
-# Web addresses and paths are left out: they are in login files too, but a report may quote them. A file that is
-# missing, unreadable or over 2 MB is skipped without a message, so only the token shapes protect it.
+# Web addresses and paths are left out: they are in login files too, but a report may quote them. A login
+# file that exists but can't be read, or is over 2 MB, withholds the report: nobody could say whether it leaked. A missing
+# one is fine (that agent isn't installed). Proven: tests/test_leak_guard.py test_unreadable_login_file_withholds.
 def secret_values(paths):
     """Every string of MIN_LEN+ characters in the credential files (JSON values, or whole lines of other files)."""
     found = set()
@@ -56,11 +57,11 @@ def secret_values(paths):
     for f in files:
         try:
             if os.path.getsize(f) > 2_000_000:
-                continue
+                raise ValueError(f"{os.path.basename(f)} is too big to check")
             with open(f, encoding="utf-8", errors="ignore") as fh:
                 text = fh.read()
         except OSError:
-            continue
+            raise ValueError(f"{os.path.basename(f)} could not be read") from None
         try:
             values = list(strings_in(json.loads(text)))
         except ValueError:
@@ -86,7 +87,10 @@ def main(argv):
         return 2
     with open(argv[1], encoding="utf-8", errors="ignore") as fh:
         report = fh.read()
-    why = check(report, secret_values(argv[2:]))
+    try:
+        why = check(report, secret_values(argv[2:]))
+    except ValueError as e:
+        why = f"could not be checked against the agents' logins ({e})"
     if why:
         print(f"report withheld: it {why}")
         return 3

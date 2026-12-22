@@ -31,13 +31,14 @@ clear_dir() { [ -e "$1" ] || return 0; chmod -R u+w "$1" 2>/dev/null; rm -rf "$1
 clear_dir "$W" || { log "cannot clear $W (old clones would be audited): stopping"; exit 1; }
 mkdir -p "$W/repos"
 find "$B/work" -mindepth 1 -maxdepth 1 -type d -mtime +21 | while read -r old; do clear_dir "$old" || log "cannot remove $old"; done
-# --- Fresh clones of the public repos (first 100). A clone that fails is logged and the run goes on without it ---
+# --- Fresh clones of the public repos (first 100). A clone that fails is named in the published report ---
 curl -fsS "https://api.github.com/orgs/$ORG/repos?type=public&per_page=100" \
   | python3 -c 'import json,sys; [print(r["name"]) for r in json.load(sys.stdin) if not r["archived"] and not r["fork"] and not r["private"]]' \
   > "$W/repos.txt" || { log "cannot list $ORG repos"; exit 1; }
+skipped=()
 while read -r r; do
   GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null clone -q --depth 1 "https://github.com/$ORG/$r.git" "$W/repos/$r" \
-    || log "clone failed: $r"
+    || { log "clone failed: $r"; skipped+=("repository $r: could not be downloaded, so it was NOT audited"); }
 done < "$W/repos.txt"
 # Antigravity has no listing or search tool (and its shell could read the whole disk, so it stays off): give it a list
 find "$W/repos" -path '*/.git' -prune -o -type f -printf '%P\n' | sort > "$W/repos/FILES.txt"
@@ -118,7 +119,7 @@ You have no shell and no search tool here: FILES.txt lists every file; read them
 # --- Whose turn: start after the agent that delivered last time and go around once. The first usable report wins; the
 # others are listed as skipped, with the end of their error output (printable characters only) ---
 last=$(cat "$OUT/rotation" 2>/dev/null || echo -1)
-n=${#AGENTS[@]}; used=""; skipped=()
+n=${#AGENTS[@]}; used=""
 for i in $(seq 1 "$n"); do
   idx=$(( (last + i) % n )); a=${AGENTS[$idx]}
   log "trying $a"

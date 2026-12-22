@@ -28,9 +28,9 @@ MAX_FILE = 200_000
 ROW = re.compile(r"^\|\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*\|")
 
 
-# Too big, binary and non-UTF-8 files are left out without a message. The symlink check stops a repository from pulling
+# Too big, binary and non-UTF-8 files are left out; `skipped` (a list) gets the names of the too big and non-UTF-8 ones. The symlink check stops a repository from pulling
 # in a file from outside. Proven: tests/test_local_agent.py test_only_regular_text_files_inside_the_repo_are_sent.
-def repo_files(repo):
+def repo_files(repo, skipped=None):
     """[(relative path, text)] of the regular text files inside repo, in a stable order. Symlinks are never followed."""
     root = repo.resolve()
     out = []
@@ -44,12 +44,17 @@ def repo_files(repo):
             if not p.resolve().is_relative_to(root):
                 continue
             data = p.read_bytes()[:MAX_FILE + 1]
-            if len(data) > MAX_FILE or b"\0" in data[:8192]:
-                continue                       # too big for a part, or binary
+            if b"\0" in data[:8192]:
+                continue                       # binary
+            if len(data) > MAX_FILE:           # too big for a part
+                if skipped is not None:
+                    skipped.append(rel)
+                continue
             try:
                 out.append((rel, data.decode("utf-8")))
             except UnicodeDecodeError:
-                continue
+                if skipped is not None:
+                    skipped.append(rel)
     return out
 
 
@@ -113,7 +118,8 @@ def main(argv):
                        "blocks. Audit only what you are given, and answer in the format above for that part.")
     rows, questions, clean = [], [], []
     for repo in sorted(p for p in repos.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in SKIP_DIRS):
-        chunks = parts(repo_files(repo), limit)
+        skipped = []
+        chunks = parts(repo_files(repo, skipped), limit)
         for i, chunk in enumerate(chunks, 1):
             try:
                 answer = ask(url, model, system, f"Repository {repo.name}, part {i} of {len(chunks)}.\n\n{chunk}", timeout)
@@ -123,7 +129,9 @@ def main(argv):
             r, q = sections(answer)
             rows += r
             questions += q
-        clean.append(f"- {repo.name}: read by the local model in {len(chunks)} part(s)")
+        clean.append(f"- {repo.name}: read by the local model in {len(chunks)} part(s)"
+                     + (f"; NOT read (too big or not plain text): {', '.join(skipped[:10])}"
+                        + (f" and {len(skipped) - 10} more" if len(skipped) > 10 else "") if skipped else ""))
     print("## Findings\n| Severity | Repo | File:line | Defect | Evidence (code path) | Fix |\n|---|---|---|---|---|---|")
     print("\n".join(rows))
     print("\n## Questions")

@@ -22,4 +22,7 @@ RUN chmod 755 /app/entrypoint.sh /app/codebrief.py
 USER codebrief
 # No usage reports and no update check: semgrep only runs the local rules.
 ENV SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0 PYTHONUNBUFFERED=1
+# Healthy = it can write its data folder, which every scan needs (a wrong owner is the usual mistake). The daily loop is
+# the main process: if it ends, the container stops and Docker restarts it.
+HEALTHCHECK --interval=5m --timeout=10s --start-period=10s CMD test -w /data || exit 1
 ENTRYPOINT ["/app/entrypoint.sh"]

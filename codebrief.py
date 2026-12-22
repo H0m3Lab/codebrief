@@ -20,6 +20,7 @@ It only reads: it never changes code, opens pull requests or deploys.
 # Untrusted: everything inside a scanned repository, the scanners' output about it, and the weekly audit file.
 # The text at the top of this file is also the command's help output.
 import fcntl
+import functools
 import hashlib
 import hmac
 import json
@@ -32,15 +33,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 # --- Settings (all from the environment; .env.example explains them) ---
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 CHECKS = ("secrets", "deps", "code", "ci")
 
@@ -63,6 +66,8 @@ TOOL_TIMEOUT = int(env("TOOL_TIMEOUT", "900") or 900)
 GITHUB_API = env("GITHUB_API", "https://api.github.com").rstrip("/")
 # The lowest CVSS score that counts for each SEVERITY setting.
 CVSS_FLOOR = {"CRITICAL": 9.0, "HIGH": 7.0, "MEDIUM": 4.0, "LOW": 0.1}
+# For entries without a score: the lowest score of the word the database uses (GitHub says MODERATE for medium).
+WORD_SCORE = {**CVSS_FLOOR, "MODERATE": 4.0}
 
 
 def log(msg):
@@ -83,13 +88,21 @@ def github(path):
 
 # A repo that appears in both the organization and REPOS is scanned once. Raises when GitHub cannot be reached.
 def repo_list():
-    """[(name, clone_url, github_slug_or_None)] from GITHUB_ORG (public, not archived, not forks) and REPOS."""
+    """[(name, clone_url, github_slug_or_None)] from GITHUB_ORG (public, not archived, not forks) and REPOS.
+    name = the repo's own name, or owner__name when two owners have a repo with the same name (it is also the folder)."""
     out = {}
     org = env("GITHUB_ORG")
     if org:
-        page = 1
+        page, kind = 1, "orgs"
         while True:
-            batch = github(f"/orgs/{urllib.parse.quote(org)}/repos?type=public&per_page=100&page={page}")
+            query = f"{urllib.parse.quote(org, safe='')}/repos?type={'public' if kind == 'orgs' else 'owner'}&per_page=100&page={page}"
+            try:
+                batch = github(f"/{kind}/{query}")
+            except urllib.error.HTTPError as e:
+                if e.code != 404 or kind == "users":
+                    raise
+                kind = "users"   # not an organization: a person's account
+                continue
             for r in batch:
                 if not r.get("archived") and not r.get("fork"):
                     out[r["full_name"]] = (r["clone_url"], r["full_name"])
@@ -101,8 +114,12 @@ def repo_list():
             m = re.match(r"https://github\.com/([^/]+/[^/]+?)(?:\.git)?/?$", url)
             slug = m.group(1) if m else None
             out[slug or url] = (url, slug)
-    return [(name.split("/")[-1] if "/" in name else Path(name).stem, url, slug)
-            for name, (url, slug) in sorted(out.items())]
+    # Two repositories with one name would share a folder and mix their findings: those get the owner in front.
+    # Proven: tests/test_codebrief.py RepoList.test_same_name_under_two_owners.
+    short = {full: full.rstrip("/").split("/")[-1].removesuffix(".git") for full in out}
+    seen = Counter(short.values())
+    return [(short[full] if seen[short[full]] == 1 else re.sub(r"[^A-Za-z0-9._-]+", "__", full), url, slug)
+            for full, (url, slug) in sorted(out.items())]
 
 
 # Children (git and the scanners) read hostile repository content, so they get only what they need to run: never
@@ -127,6 +144,13 @@ def git(*args, cwd=None, timeout=600):
 
 def sync(name, url):
     """Fresh copy of the default branch with full history in DATA/repos/<name>. Returns (path, error)."""
+    try:
+        return sync_copy(name, url)
+    except subprocess.TimeoutExpired as e:   # one slow repository must not end the whole scan
+        return None, f"git: timed out after {e.timeout:.0f} s"
+
+
+def sync_copy(name, url):
     path = DATA / "repos" / name
     if (path / ".git").is_dir():
         r = git("fetch", "--quiet", "--prune", "origin", cwd=path)
@@ -203,7 +227,9 @@ def cvss_score(vector_or_score):
 
 
 # Known vulnerabilities in lock files, at or above SEVERITY. The scanner groups several ids for the same problem;
-# one finding per group. A group without a score is left out.
+# one finding per group. Without a score the database's own word counts (HIGH, ...), and a malicious package (MAL-...) is
+# always CRITICAL; a group with neither is left out.
+# Proven: tests/test_codebrief.py Deps.test_groups_without_a_score.
 def check_deps(repo, path):
     raw = run_tool(["osv-scanner", "scan", "source", "--recursive", "--format", "json", str(path)],
                    ok_codes=(0, 1, 128))   # 1 = vulnerabilities found, 128 = no lock files
@@ -218,17 +244,23 @@ def check_deps(repo, path):
             p = pkg.get("package") or {}
             vulns = {v.get("id"): v for v in pkg.get("vulnerabilities") or []}
             for g in pkg.get("groups") or []:
-                score = cvss_score(g.get("max_severity"))
+                ids = g.get("ids") or []
+                score, words = cvss_score(g.get("max_severity")), "CVSS "
+                if any(str(i).startswith("MAL-") for i in ids + (g.get("aliases") or [])):
+                    score, words = 10.0, "MALICIOUS PACKAGE, rated "
+                elif score is None:
+                    said = {str(((vulns.get(i) or {}).get("database_specific") or {}).get("severity", "")).upper() for i in ids}
+                    score = max((WORD_SCORE[w] for w in said if w in WORD_SCORE), default=None)
+                    words = "no CVSS score, rated about "
                 if score is None or score < floor:
                     continue
-                ids = g.get("ids") or []
                 fixed = sorted({ev["fixed"] for i in ids for a in (vulns.get(i) or {}).get("affected", [])
                                 for r in a.get("ranges", []) for ev in r.get("events", []) if "fixed" in ev})
                 sev = "CRITICAL" if score >= 9 else "HIGH" if score >= 7 else "MEDIUM" if score >= 4 else "LOW"
                 summary = next((vulns[i].get("summary") for i in ids if vulns.get(i, {}).get("summary")), "")
                 out.append(finding("deps", repo, sev, ids[0] if ids else "vuln", src,
                                    f"{p.get('name')} {p.get('version')} ({p.get('ecosystem')}): "
-                                   f"{', '.join(ids[:3])} CVSS {score:g}",
+                                   f"{', '.join(ids[:3])} {words}{score:g}",
                                    detail=summary[:160],
                                    fix=(f"upgrade to {best_fix(p.get('version'), fixed)} or later" if fixed
                                         else "no fixed version yet"),
@@ -417,11 +449,12 @@ def fmt(f):
     return s
 
 
-def weekly_audit():
+def weekly_audit(later=None):
     """The weekly AI audit's result, once per run date: (section lines, agent) or ([], None) if nothing new.
     A run where every agent was skipped is reported once too, with the reasons.
     With AUDIT_KEY set, the file must match latest.json.sig (HMAC-SHA256 of its exact bytes, written by the runner),
-    so someone on the network can neither fake a report nor hide one; an older date than one already shown is ignored."""
+    so someone on the network can neither fake a report nor hide one; an older date than one already shown is ignored.
+    later = a list: "this one was shown" is put there as a function to call once the report has been delivered."""
     # Without a key, anyone on the path of a plain-http fetch could fake the report, so that setup is refused.
     # Proven: tests/test_codebrief.py WeeklyAudit.test_plain_http_without_key_is_refused; the signature and replay checks
     # below: test_forged_or_unsigned_report_is_refused, test_older_date_never_shown_after_a_newer_one.
@@ -456,7 +489,8 @@ def weekly_audit():
         lines = ["", f"==== Weekly AI audit ({date}): no agent produced a report ===="]
     if skipped:
         lines += ["Skipped this week:"] + [f"- {s}" for s in skipped]
-    seen_file.write_text(json.dumps((seen + [date])[-60:]))
+    remember = functools.partial(seen_file.write_text, json.dumps((seen + [date])[-60:]))
+    remember() if later is None else later.append(remember)
     return lines, agent or "none"
 
 
@@ -554,8 +588,8 @@ def scan(notify=True):
         repos = repo_list()
     except Exception as e:
         repos, problems = [], [f"repository list: {e}"]
-        # no repo was checked: every earlier finding is carried over, never "fixed" (drift has its own list below)
-        failed.update((f["repo"], f["check"]) for f in prev.values() if f["check"] in CHECKS)
+        # no repo was checked: every earlier finding is carried over, never "fixed" (drift compares with those repos)
+        failed.update((f["repo"], f["check"]) for f in prev.values())
     for name, url, slug in repos:
         t0 = time.time()
         path, err = sync(name, url)
@@ -583,6 +617,7 @@ def scan(notify=True):
         drift = drift_list()
     except ValueError as e:
         drift, problems = [], problems + [f"drift: {e}"]
+        failed.update((f["repo"], "drift") for f in prev.values() if f["check"] == "drift")   # not checked, so not fixed
     # --- Deployed copies: compared with the published copy that was just synced ---
     synced_ok = {n for n, _, _ in repos} - sync_failed
     for name, path in drift:
@@ -601,18 +636,13 @@ def scan(notify=True):
     if first_run:
         # On the first run everything would be NEW; list it as open instead.
         still, new = still + new, []
-    audit_lines, audit_agent = [], None
+    audit_lines, audit_agent, later = [], None, []
     if AUDIT_URL:
         try:
-            audit_lines, audit_agent = weekly_audit()
+            audit_lines, audit_agent = weekly_audit(later)
         except Exception as e:
             problems.append(f"weekly audit pickup: {e}")
     text = build_report(new, still, fixed, checked, problems, first_run, audit_lines)
-    # Save the state through a temp file and a rename, so a crash never leaves half a file. This happens before
-    # delivery and also with --no-notify: a scan printed by hand uses up the NEW marks.
-    tmp = state_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
-    tmp.replace(state_file)
     (DATA / "reports" / f"{datetime.now():%F}.txt").write_text(text)
     cutoff = time.time() - KEEP_DAYS * 86400
     for old in (DATA / "reports").glob("*.txt"):
@@ -626,9 +656,18 @@ def scan(notify=True):
         print(subject + "\n" + text)
         return 0
     ok = deliver(subject, text)
-    # The heartbeat means "the scan ran and the report went out". It is also sent when the report lists problems. A failed
-    # heartbeat is only logged.
-    if ok and env("HEARTBEAT_URL"):
+    # Delivered: from now on these findings are known. A report nobody got, or one printed by hand (--no-notify), does not
+    # use up the NEW marks or the weekly audit. Through a temp file and a rename, so a crash never leaves half a file.
+    # Proven: tests/test_codebrief.py EndToEnd.test_state_only_after_delivery.
+    if ok:
+        tmp = state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+        tmp.replace(state_file)
+        for remember in later:
+            remember()
+    # The heartbeat means "the scan ran and the report went out". It is also sent when single checks had problems, but not
+    # when no repository could be checked at all. A failed heartbeat is only logged.
+    if ok and checked and env("HEARTBEAT_URL"):
         try:
             urllib.request.urlopen(env("HEARTBEAT_URL"), timeout=10).read()
         except Exception as e:

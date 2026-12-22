@@ -80,7 +80,7 @@ git clone https://github.com/H0m3Lab/codebrief.git && cd codebrief
 cp .env.example .env && chmod 600 .env      # what to scan, delivery
 mkdir -p data && sudo chown 1000 data       # the container runs as uid 1000
 docker compose up -d --build
-docker compose run --rm codebrief scan --no-notify    # one scan now, printed instead of sent
+docker compose run --rm codebrief scan --no-notify    # one scan now, printed instead of sent (nothing is marked as known)
 ```
 
 The image is linux/amd64 (the pinned gitleaks and osv-scanner binaries are amd64).

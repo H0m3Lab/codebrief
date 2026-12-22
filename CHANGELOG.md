@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+### Changed
+- What counts as known (the NEW marks and the weekly audit) is saved only once the report was delivered. A failed mail, or
+  a scan printed with `--no-notify`, no longer uses them up.
+- Two repositories with the same name under different owners get their own folder and name (`owner__name`).
+- The heartbeat is not sent when no repository could be checked at all.
+- `docker stop` is immediate, and the container has a health check (can it write its data folder?).
+
+### Fixed
+- Malicious packages (`MAL-...`) and other entries without a CVSS score were never reported.
+- One repository whose git call timed out ended the whole scan.
+- Deployed-copy findings were marked fixed when GitHub's list or the `DRIFT` setting could not be read.
+- `GITHUB_ORG` now also takes a person's account, as the README said.
+- `SCHEDULE=24:00` and later passed the check and then scanned without a pause; it is refused now.
+- Weekly audit runner: a repository that could not be downloaded is named in the report, the local agent names the files
+  it did not read, and a login file the leak guard can't check withholds the report.
+
 ### Docs
 - Plain-English code comments, section by section (no code changes).
 

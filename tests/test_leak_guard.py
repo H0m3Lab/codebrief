@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("leak_guard", ROOT / "audit" / "leak_guard.py")
@@ -38,6 +39,17 @@ class LeakGuard(unittest.TestCase):
                      "ghp_" + "c" * 36, "-----BEGIN OPENSSH PRIVATE KEY-----"]:  # guard:allow (fake test values)
             with tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(self.run_guard(tmp, f"## Findings\n{leak}\n"), 3, leak)
+
+    def test_unreadable_login_file_withholds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep, big = Path(tmp) / "report.md", Path(tmp) / "auth.json"
+            rep.write_text("## Findings\n")
+            big.write_text("x" * 2_000_001)
+            self.assertEqual(lg.main(["x", str(rep), str(big)]), 3)
+            self.assertEqual(lg.main(["x", str(rep), str(Path(tmp) / "not-there.json")]), 0)
+            with mock.patch("builtins.open", side_effect=[open(rep), PermissionError()]):
+                big.write_text("{}")
+                self.assertEqual(lg.main(["x", str(rep), str(big)]), 3)
 
     def test_short_values_and_paths_do_not_block(self):
         with tempfile.TemporaryDirectory() as tmp:

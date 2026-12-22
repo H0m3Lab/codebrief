@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -86,6 +87,39 @@ class Deps(unittest.TestCase):
         self.assertEqual(found[0]["severity"], "HIGH")
         self.assertIn("1.2.0", found[0]["fix"])
         self.assertEqual(found[0]["where"], "package-lock.json")
+
+    def test_groups_without_a_score(self):
+        """A malicious package has no CVSS score and used to be dropped; GitHub's own word is used for the others."""
+        def pkg(name, vid, **db):
+            return {"package": {"name": name, "version": "1", "ecosystem": "npm"},
+                    "vulnerabilities": [{"id": vid, "database_specific": db}], "groups": [{"ids": [vid], "max_severity": ""}]}
+        out = {"results": [{"source": {"path": "/x/l"}, "packages": [
+            pkg("evil", "MAL-2026-1"), pkg("bad", "GHSA-h", severity="HIGH"), pkg("so-so", "GHSA-m", severity="MODERATE"),
+            pkg("unknown", "GO-1")]}]}
+        with mock.patch.object(cb, "run_tool", return_value=json.dumps(out)):
+            found = cb.check_deps("r", Path("/x"))
+        self.assertEqual([(f["severity"], f["title"].split()[0]) for f in found], [("CRITICAL", "evil"), ("HIGH", "bad")])
+
+
+class RepoList(unittest.TestCase):
+    def test_same_name_under_two_owners(self):
+        urls = "https://github.com/ann/app https://github.com/bob/app.git https://github.com/ann/tool https://git.example/x/own.git"
+        with mock.patch.dict(os.environ, {"GITHUB_ORG": "", "REPOS": urls}):
+            names = [n for n, _, _ in cb.repo_list()]
+        self.assertEqual(sorted(names), ["ann__app", "bob__app", "own", "tool"])
+
+    def test_a_person_instead_of_an_organization(self):
+        def api(path):
+            if path.startswith("/orgs/"):
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            return [{"full_name": "ann/app", "clone_url": "https://github.com/ann/app.git"}]
+        with mock.patch.dict(os.environ, {"GITHUB_ORG": "ann", "REPOS": ""}), mock.patch.object(cb, "github", side_effect=api):
+            self.assertEqual([n for n, _, _ in cb.repo_list()], ["app"])
+
+    def test_git_timeout_is_an_error_of_that_repo(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cb, "DATA", Path(d)), \
+                mock.patch.object(cb, "git", side_effect=subprocess.TimeoutExpired("git", 600)):
+            self.assertEqual(cb.sync("app", "https://x"), (None, "git: timed out after 600 s"))
 
 
 class FixVersion(unittest.TestCase):
@@ -341,10 +375,10 @@ class EndToEnd(unittest.TestCase):
                     mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
                 if sys.platform == "win32":
                     self.skipTest("fcntl lock: Linux only")
-                self.assertEqual(cb.scan(notify=False), 0)
+                self.assertEqual(cb.scan(), 0)
                 first = next((data / "reports").glob("*.txt")).read_text()
                 self.assertIn("First run", first)
-                self.assertEqual(cb.scan(notify=False), 0)
+                self.assertEqual(cb.scan(), 0)
                 second = next((data / "reports").glob("*.txt")).read_text()
                 self.assertIn("==== Fixed since the last run (1) ====", second)
 
@@ -368,13 +402,53 @@ class EndToEnd(unittest.TestCase):
                     mock.patch.object(cb, "check_code", return_value=[f(repo="src", rule="one")]), \
                     mock.patch.dict(os.environ, {"NOTIFY": "stdout"}), \
                     mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
-                cb.scan(notify=False)
-                cb.scan(notify=False)
+                cb.scan()
+                cb.scan()
                 report = next((data / "reports").glob("*.txt")).read_text()
                 state = json.loads((data / "state" / "findings.json").read_text())
             self.assertIn("==== Fixed since the last run (0) ====", report)
             self.assertIn("repository list: API rate limit", report)
             self.assertEqual(len(state), 1, "the open finding must stay in the state")
+
+    def test_state_only_after_delivery(self):
+        """A report nobody got must not use up the NEW marks or the weekly audit; nor does a scan printed by hand."""
+        if sys.platform == "win32":
+            self.skipTest("fcntl lock: Linux only")
+        with tempfile.TemporaryDirectory() as d:
+            data, shown = Path(d) / "data", []
+            old = f(repo="src", check="drift", rule="behind")
+            (data / "state").mkdir(parents=True)
+            state = data / "state" / "findings.json"
+            state.write_text(json.dumps({old["key"]: old}))
+            before = state.read_text()
+
+            def audit(later):
+                later.append(lambda: shown.append("shown"))
+                return ["audit"], "claude"
+            with mock.patch.object(cb, "DATA", data), mock.patch.object(cb, "AUDIT_URL", "https://x"), \
+                    mock.patch.object(cb, "weekly_audit", side_effect=audit), \
+                    mock.patch.object(cb, "DRIFT", "not a valid entry"), \
+                    mock.patch.object(cb, "repo_list", return_value=[("src", "u", None)]), \
+                    mock.patch.object(cb, "sync", return_value=(Path(d), None)), \
+                    mock.patch.object(cb, "check_secrets", return_value=[]), mock.patch.object(cb, "check_deps", return_value=[]), \
+                    mock.patch.object(cb, "check_ci", return_value=[]), \
+                    mock.patch.object(cb, "check_code", return_value=[f(repo="src", rule="one")]), \
+                    mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
+                cb.scan(notify=False)
+                self.assertEqual((state.read_text(), shown), (before, []))
+                with mock.patch.object(cb, "deliver", return_value=False):
+                    self.assertEqual(cb.scan(), 1)
+                self.assertEqual((state.read_text(), shown), (before, []))
+                with mock.patch.object(cb, "deliver", return_value=True):
+                    self.assertEqual(cb.scan(), 0)
+            self.assertEqual(shown, ["shown"])
+            self.assertEqual(len(json.loads(state.read_text())), 2, "the new finding, and the drift one that was not checked")
+
+    def test_schedule_past_midnight_is_refused(self):
+        script = Path(__file__).resolve().parent.parent / "entrypoint.sh"
+        for t in ("24:00", "29:59", "7:15"):
+            r = subprocess.run(["bash", str(script)], env={**os.environ, "SCHEDULE": t}, capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 1, t)
 
 
 if __name__ == "__main__":

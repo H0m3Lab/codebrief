@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
+### Security
+- Weekly audit: links inside an audited repository are cloned as plain text, so an agent cannot be led to files outside the clones.
+
+### Fixed
+- Weekly audit: an agent that ignores the stop signal at its time limit is killed a minute later.
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed

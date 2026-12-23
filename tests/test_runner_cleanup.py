@@ -57,6 +57,29 @@ class LeakGuardFiles(unittest.TestCase):
             self.assertRegex(e, r"\.(json|key)$|oauth-token$|credential-user-scope$", e)
 
 
+class Links(unittest.TestCase):
+    """A link inside a repo must not lead an agent out of the clones."""
+
+    def test_a_link_in_a_repo_is_cloned_as_text(self):
+        line = next(x for x in SCRIPT.read_text().splitlines() if " clone -q " in x)
+        opts = re.findall(r"-c (core\.symlinks=\S+)", line)
+        self.assertEqual(opts, ["core.symlinks=false"])
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src.mkdir()
+            os.symlink("/etc/hostname", src / "notes.md")
+            g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null"]
+            for cmd in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+                subprocess.run(g + cmd, cwd=src, check=True)
+            subprocess.run(["git", "-c", opts[0], "clone", "-q", str(src), str(dst)], check=True)
+            self.assertFalse((dst / "notes.md").is_symlink())
+            self.assertEqual((dst / "notes.md").read_text(), "/etc/hostname")
+
+    def test_every_agent_is_killed_when_it_ignores_the_stop(self):
+        runs = re.findall(r"timeout (\S+ \S+) .*(?:claude|codex|agy|python3) ", SCRIPT.read_text())
+        self.assertTrue(len(runs) >= 4 and all(x == "-k 60" for x in runs), runs)
+
+
 class SkippedReason(unittest.TestCase):
     """The end of a skipped agent's error output is published, so it goes through the leak guard (review 2026-12-22)."""
 

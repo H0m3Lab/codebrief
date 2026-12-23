@@ -43,7 +43,7 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 # --- Settings (all from the environment; .env.example explains them) ---
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 CHECKS = ("secrets", "deps", "code", "ci")
 

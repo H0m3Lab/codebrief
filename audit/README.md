@@ -20,7 +20,8 @@ Codebrief daily scan (AUDIT_URL)         ->  fetches latest.json ->  "Weekly AI 
    `claude` (then `/login`), `codex login`, `agy` (Sign in with Google). Use the CLIs' own subscription logins;
    check your plans' terms for unattended use.
 2. Folders: `$CODEBRIEF_AUDIT_DIR/{bin,work,results,public}`; `bin` and the script owned by root, the rest by the
-   user. Copy `weekly-audit.sh` to `bin/`.
+   user. Copy `weekly-audit.sh`, `leak_guard.py` and `local_agent.py` to `bin/`
+   (without the leak guard every report is withheld).
 3. Copy the units from `systemd/`, set the user, paths, `CODEBRIEF_ORG` and the bind address, and enable the
    timer and the results service.
 4. In Codebrief's `.env`: `AUDIT_URL=http://<that address>:8790/latest.json`.

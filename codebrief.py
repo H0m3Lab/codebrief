@@ -43,7 +43,7 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 # --- Settings (all from the environment; .env.example explains them) ---
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 CHECKS = ("secrets", "deps", "code", "ci")
 
@@ -152,6 +152,8 @@ def sync(name, url):
 
 def sync_copy(name, url):
     path = DATA / "repos" / name
+    if (path / ".git").is_dir() and git("config", "--get", "remote.origin.url", cwd=path).stdout.strip() not in ("", url):
+        shutil.rmtree(path, ignore_errors=True)   # REPOS now names another owner's repository of the same name
     if (path / ".git").is_dir():
         r = git("fetch", "--quiet", "--prune", "origin", cwd=path)
         if r.returncode == 0:
@@ -320,6 +322,9 @@ def unpinned_actions(text):
     return out
 
 
+RUN_FAILED = ("failure", "timed_out", "startup_failure")
+
+
 # Actions that are not pinned, and a failed last run on the default branch. slug = "owner/name" on GitHub; None
 # (another host) skips the run check. Raises when the GitHub API fails, so the old findings stay.
 def check_ci(repo, path, slug):
@@ -339,12 +344,29 @@ def check_ci(repo, path, slug):
                                fix=f"uses: {ref.rsplit('@', 1)[0]}@<full sha> # {ref.rsplit('@', 1)[1]}", fp=ref))
     if slug:
         info = github(f"/repos/{slug}")
-        runs = github(f"/repos/{slug}/actions/runs?branch={urllib.parse.quote(info['default_branch'])}"
-                      "&per_page=1&exclude_pull_requests=true").get("workflow_runs") or []
-        if runs and runs[0].get("conclusion") == "failure":
-            out.append(finding("ci", repo, "MEDIUM", "ci-failed", ".github/workflows",
-                               f"last CI run on {info['default_branch']} failed: {runs[0].get('display_title', '')[:80]}",
-                               detail=runs[0].get("html_url", ""), fix="open the run and fix the failing job"))
+        # The newest run of every workflow that ended in a real result: a run still going or cancelled, or another
+        # workflow that passed later, must not make a failure look fixed. Proven: tests/test_codebrief.py FailedRuns.
+        query = f"runs?branch={urllib.parse.quote(info['default_branch'])}&status=completed&exclude_pull_requests=true&per_page="
+        runs = github(f"/repos/{slug}/actions/{query}100").get("workflow_runs") or []
+        newest = {}
+
+        def take(some):   # newest first
+            for r in some:
+                if r.get("conclusion") in ("success", *RUN_FAILED):
+                    newest.setdefault(str(r.get("path") or "").split("@")[0], r)
+        take(runs)
+        if len(runs) >= 100:   # a busy workflow can push a quiet one off the page: ask for that one by name
+            for f in sorted(wf.glob("*.y*ml")) if real else []:
+                if f".github/workflows/{f.name}" not in newest:
+                    take(github(f"/repos/{slug}/actions/workflows/{urllib.parse.quote(f.name)}/{query}10").get("workflow_runs") or [])
+        for wfile, r in sorted(newest.items()):
+            # a workflow that was deleted since stays "failed" for ever: only files that are still there count
+            if r["conclusion"] not in RUN_FAILED or not (real and Path(wfile).parent.as_posix() == ".github/workflows"
+                                                        and (wf / Path(wfile).name).is_file()):
+                continue
+            out.append(finding("ci", repo, "MEDIUM", "ci-failed", wfile,
+                               f"last run of {Path(wfile).name} on {info['default_branch']} failed: {(r.get('display_title') or '')[:80]}",
+                               detail=r.get("html_url", ""), fix="open the run and fix the failing job"))
     return out
 
 
@@ -664,7 +686,8 @@ def scan(notify=True):
         except Exception as e:
             problems.append(f"weekly audit pickup: {e}")
     text = build_report(new, still, fixed, checked, problems, first_run, audit_lines)
-    (DATA / "reports" / f"{datetime.now():%F}.txt").write_text(text)
+    # a report printed by hand gets its own file: the one that was sent today stays
+    (DATA / "reports" / f"{datetime.now():%F}{'' if notify else '-preview'}.txt").write_text(text)
     cutoff = time.time() - KEEP_DAYS * 86400
     for old in (DATA / "reports").glob("*.txt"):
         if old.stat().st_mtime < cutoff:
@@ -698,7 +721,7 @@ def scan(notify=True):
 
 # Command line: scan [--no-notify] or version. Anything else prints the help and returns 2.
 def main(argv):
-    if argv[:1] == ["scan"]:
+    if argv[:1] == ["scan"] and not set(argv[1:]) - {"--no-notify"}:   # a mistyped option must not send a report
         return scan(notify="--no-notify" not in argv)
     if argv[:1] == ["version"]:
         print(VERSION)

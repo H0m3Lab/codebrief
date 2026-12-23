@@ -101,6 +101,75 @@ class Deps(unittest.TestCase):
         self.assertEqual([(f["severity"], f["title"].split()[0]) for f in found], [("CRITICAL", "evil"), ("HIGH", "bad")])
 
 
+class FailedRuns(unittest.TestCase):
+    """0.2.1: only the newest finished run per workflow counts, and only for workflows that still exist."""
+
+    def run_with(self, runs, files=("ci.yml", "docs.yml"), quiet=()):
+        asked = []
+
+        def github(path):
+            asked.append(path)
+            if path.count("/") == 3:
+                return {"default_branch": "main"}
+            return {"workflow_runs": quiet if "/workflows/" in path else runs}
+        with tempfile.TemporaryDirectory() as d:
+            wf = Path(d) / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            for n in files:
+                (wf / n).write_text("on: push\n")
+            with mock.patch.object(cb, "github", github):
+                found = cb.check_ci("r", Path(d), "o/r")
+        self.assertIn("status=completed", asked[-1])
+        return [x["where"] for x in found]
+
+    def test_another_workflow_does_not_hide_a_failure(self):
+        ci, docs = ".github/workflows/ci.yml", ".github/workflows/docs.yml"
+        self.assertEqual(self.run_with([{"path": docs, "conclusion": "success"}, {"path": ci, "conclusion": "failure"},
+                                        {"path": ci, "conclusion": "success"}]), [ci])
+        self.assertEqual(self.run_with([{"path": ci, "conclusion": "success"}, {"path": ci, "conclusion": "failure"}]), [])
+        self.assertEqual(self.run_with([{"path": ci + "@main", "conclusion": "failure"}]), [ci])
+
+    def test_cancelled_runs_do_not_hide_a_failure(self):
+        ci = ".github/workflows/ci.yml"
+        for no_result in ("cancelled", "skipped", "neutral", None):
+            self.assertEqual(self.run_with([{"path": ci, "conclusion": no_result}, {"path": ci, "conclusion": "failure"}]), [ci])
+        self.assertEqual(self.run_with([{"path": ci, "conclusion": "timed_out"}]), [ci])
+
+    def test_a_busy_workflow_does_not_hide_a_quiet_one(self):
+        ci, docs = ".github/workflows/ci.yml", ".github/workflows/docs.yml"
+        self.assertEqual(self.run_with([{"path": docs, "conclusion": "success"}] * 100, quiet=[{"path": ci, "conclusion": "failure"}]), [ci])
+
+    def test_deleted_or_strange_workflows_do_not_count(self):
+        for p in (".github/workflows/old.yml", "dynamic/pages/build", "../ci.yml", None):
+            self.assertEqual(self.run_with([{"path": p, "conclusion": "failure"}]), [], p)
+
+
+class RepoCopy(unittest.TestCase):
+    def test_same_name_under_another_owner_is_cloned_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            for owner in ("alice", "bob"):
+                repo = Path(d) / owner / "widget"
+                repo.mkdir(parents=True)
+                (repo / "who.txt").write_text(owner)
+                os.system(f'git -C "{repo}" init -q && git -C "{repo}" add . && git -C "{repo}" -c core.hooksPath=/dev/null '
+                          f'-c user.email=t@e -c user.name=t commit -q -m init')
+            with mock.patch.object(cb, "DATA", Path(d) / "data"):
+                for owner in ("alice", "bob", "bob"):
+                    path, err = cb.sync("widget", str(Path(d) / owner / "widget"))
+                    self.assertIsNone(err)
+                    self.assertEqual((path / "who.txt").read_text(), owner)
+
+
+class CommandLine(unittest.TestCase):
+    def test_a_mistyped_option_sends_nothing(self):
+        with mock.patch.object(cb, "scan", return_value=0) as scan, \
+                mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
+            self.assertEqual(cb.main(["scan", "--no-notfiy"]), 2)
+            scan.assert_not_called()
+            self.assertEqual(cb.main(["scan", "--no-notify"]), 0)
+            scan.assert_called_once_with(notify=False)
+
+
 class HostileRepo(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "links: Linux only")
     def test_workflow_links_are_never_followed(self):

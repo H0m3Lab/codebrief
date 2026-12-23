@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
+### Fixed
+- A failed CI run was reported as fixed while a newer run was still going, or when another workflow passed after it. Each
+  workflow is looked at on its own now, finished runs only. Known "ci-failed" findings show up once more as NEW.
+- Changing the owner of a repository in `REPOS` (same name) went on scanning the old one.
+- `scan --no-notify` replaced the report that was sent that day; it writes `<date>-preview.txt` now. A mistyped option prints
+  the help instead of sending a report, and `--help` no longer starts the daily loop.
+- A `SCHEDULE` between 02:00 and 03:00 scanned without a pause on the day the clocks go forward.
+
+### Docs
+- Weekly audit: `leak_guard.py` and `local_agent.py` have to be copied too; without them every report was withheld.
+
 ## [0.2.0] - 2026-12-22
 
 ### Security

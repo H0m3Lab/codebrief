@@ -119,14 +119,38 @@ rules:
       This child process inherits the whole environment, with every key and password in it (media parsers and
       scanners read hostile files). Start every child through one helper that passes env=child_env().
     metadata: {audit: "minimal child environment", fix: "def run_child(cmd, **kw): return subprocess.run(cmd, env=child_env(), **kw)"}
-    patterns:
-      - pattern-either:
-          - pattern: subprocess.run(...)
-          - pattern: subprocess.Popen(...)
-          - pattern: subprocess.call(...)
-          - pattern: subprocess.check_call(...)
-          - pattern: subprocess.check_output(...)
-      - pattern-not: subprocess.$F(..., env=$E, ...)
+    # bench/ at the top of a repository = measuring scripts somebody starts by hand; they are not part of the running app
+    paths: {exclude: ["/bench/"]}
+    pattern-either:
+      - patterns:
+          - &child
+            pattern-either:
+              - pattern: subprocess.run(...)
+              - pattern: subprocess.Popen(...)
+              - pattern: subprocess.call(...)
+              - pattern: subprocess.check_call(...)
+              - pattern: subprocess.check_output(...)
+          - &own_env
+            pattern-not: subprocess.$F(..., env=$E, ...)
+          # Quiet for programs that read no outsider's file and hand none of the environment on: the ssh family (sshd gives
+          # its sessions a fresh one), nvidia-smi, and openssl only for showing a certificate (x509).
+          # The program must be written out as the first word; "ssh" further on in the command does not count.
+          - pattern-not: subprocess.$F(["=~/^(\/usr\/(local\/)?s?bin\/)?(ssh|sshd|ssh-keygen|nvidia-smi)$/", ...], ...)
+          - pattern-not: subprocess.$F(["openssl", "x509", ...], ...)
+          - pattern-not-inside: |
+              $CMD = ["ssh", ...]
+              ...
+              subprocess.$F($CMD, ...)
+      # the command was replaced in between: it is no longer known to be ssh
+      - patterns:
+          - *child
+          - *own_env
+          - pattern-inside: |
+              $CMD = ["ssh", ...]
+              ...
+              $CMD = $OTHER
+              ...
+              subprocess.$F($CMD, ...)
 
   - id: py-host-substring-match
     languages: [python]
@@ -149,24 +173,70 @@ rules:
       A forwarded header (X-Forwarded-Proto/For) is read without checking that the request came from a trusted
       proxy. Any client can send it: the scheme decides the Secure cookie and the origin check.
     metadata: {audit: "forwarded headers only from a named proxy", fix: "if peer in TRUSTED_PROXIES: use the header"}
-    patterns:
-      - pattern-either:
-          - pattern: $R.headers.get($K, ...)
-          - pattern: $R.headers[$K]
-      - metavariable-regex:
-          metavariable: $K
-          regex: (?i)^["']x-forwarded-(proto|for|host)["']$
-      # fine when the same function looks at who sent it (the peer address) to decide whether to believe it
-      - pattern-not-inside: |
-          def $F(...):
-            ...
-            <... self.client_address ...>
-            ...
-      - pattern-not-inside: |
-          def $F(...):
-            ...
-            <... $REQ.client ...>
-            ...
+    pattern-either:
+      - patterns:
+          - &fwd
+            pattern-either:
+              - pattern: $R.headers.get($K, ...)
+              - pattern: $R.headers[$K]
+          - &fwd_name
+            metavariable-regex:
+              metavariable: $K
+              regex: (?i)^["']x-forwarded-(proto|for|host)["']$
+          # fine when the same function looks at who sent it (the peer address) to decide whether to believe it
+          - &peer_http
+            pattern-not-inside: |
+              def $F(...):
+                ...
+                <... self.client_address ...>
+                ...
+          - &peer_asgi
+            pattern-not-inside: |
+              def $F(...):
+                ...
+                <... $REQ.client ...>
+                ...
+          # "self.flag and <header>" is judged below
+          - pattern-not-inside: self.$FLAG and ...
+          # fine when it is only compared with the browser's Origin: another web site can't make a browser send this header
+          - pattern-not-inside: |
+              def $F(self):
+                ...
+                $O = self.headers.get("Origin")
+                ...
+                $P = <... self.headers.get($K) ...>
+                ...
+                $U = urllib.parse.urlsplit($O)
+                ...
+                return (<... $U.scheme ...>, ...) == (<... $P ...>, ...)
+      # "self.flag and <header>": fine only when the same class sets that flag from the peer
+      # address with one of our named checks (log_peer(peer) or a plain setting is no check)
+      - patterns:
+          - *fwd
+          - *fwd_name
+          - *peer_http
+          - *peer_asgi
+          - pattern-inside: self.$FLAG and ...
+          - pattern-not-inside: |
+              class $C(...):
+                ...
+                def $G(...):
+                  ...
+                  $PEER = <... self.client_address ...>
+                  ...
+                  self.$FLAG = in_nets($PEER, ...)
+                  ...
+                ...
+          - pattern-not-inside: |
+              class $C(...):
+                ...
+                def $G(...):
+                  ...
+                  $PEER = <... self.client_address ...>
+                  ...
+                  self.$FLAG = peer_trusted($PEER, ...)
+                  ...
+                ...
 
   - id: py-split-every-second-word
     languages: [python]
@@ -186,18 +256,70 @@ rules:
       The body size limit only reads Content-Length. A chunked request has none and is read whole. Refuse
       Transfer-Encoding: chunked (411) or count the bytes while reading.
     metadata: {audit: "size limits count the bytes read", fix: "if 'transfer-encoding' in request.headers: return 411"}
-    patterns:
-      - pattern: $R.headers.get($K, ...)
-      # http.server handlers (self.headers) never decode a chunked body, so it cannot get past them
-      - pattern-not: self.headers.get($K, ...)
-      - metavariable-regex:
-          metavariable: $K
-          regex: (?i)^["']content-length["']$
-      - pattern-not-inside: |
-          if <... "transfer-encoding" ...>:
-            ...
-          ...
-      - pattern-not-inside: |
-          if <... "Transfer-Encoding" ...>:
-            ...
-          ...
+    pattern-either:
+      - patterns:
+          - pattern: $R.headers.get($K, ...)
+          # http.server handlers (self.headers) never decode a chunked body, so it cannot get past them
+          - pattern-not: self.headers.get($K, ...)
+          - metavariable-regex:
+              metavariable: $K
+              regex: (?i)^["']content-length["']$
+          - pattern-not-inside: |
+              if <... "transfer-encoding" ...>:
+                ...
+              ...
+          - pattern-not-inside: |
+              if <... "Transfer-Encoding" ...>:
+                ...
+              ...
+          # fine when a middleware above it already refused such requests (411), for every route
+          - pattern-not-inside: |
+              @$APP.middleware("http")
+              async def $G($REQ, ...):
+                ...
+                if "transfer-encoding" in $REQ.headers:
+                  return $RESP(..., status_code=411)
+                ...
+              ...
+          - pattern-not-inside: |
+              @$APP.middleware("http")
+              async def $G($REQ: $T, ...):
+                ...
+                if "transfer-encoding" in $REQ.headers:
+                  return $RESP(..., status_code=411)
+                ...
+              ...
+          # the same, with the check in a helper that the middleware hands every request to
+          - pattern-not-inside: |
+              @$APP.middleware("http")
+              async def $G($REQ: $T, ...):
+                ...
+                return <... await $H($REQ, ...) ...>
+              ...
+              async def $H($REQ2: $T2, ...):
+                ...
+                if "transfer-encoding" in $REQ2.headers:
+                  return $RESP(..., status_code=411)
+                ...
+              ...
+      # two apps in one file: the guard of one does not protect the other
+      - patterns:
+          - pattern: $R.headers.get($K, ...)
+          # http.server handlers (self.headers) never decode a chunked body, so it cannot get past them
+          - pattern-not: self.headers.get($K, ...)
+          - metavariable-regex:
+              metavariable: $K
+              regex: (?i)^["']content-length["']$
+          - pattern-not-inside: |
+              if <... "transfer-encoding" ...>:
+                ...
+              ...
+          - pattern-not-inside: |
+              if <... "Transfer-Encoding" ...>:
+                ...
+              ...
+          - pattern-inside: |
+              $APP1 = FastAPI(...)
+              ...
+              $APP2 = FastAPI(...)
+              ...

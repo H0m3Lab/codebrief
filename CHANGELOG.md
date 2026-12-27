@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-27
+
+### Fixed
+- Fewer false alarms from the Python code rules. No longer reported:
+  - a Content-Length limit behind a middleware that already refuses chunked requests with 411;
+  - `ssh`, `sshd`, `ssh-keygen`, `nvidia-smi` and `openssl x509` started without their own environment, and scripts in a top-level `bench/`;
+  - a forwarded header used only together with a flag that the same class sets from the sender's address, or only compared
+    with the browser's `Origin`.
+
 ## [0.2.2] - 2026-12-23
 
 ### Security

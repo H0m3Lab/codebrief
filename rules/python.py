@@ -157,3 +157,237 @@ async def guard_good(request, limit):
     # ok: py-body-limit-content-length-only
     too_big = int(request.headers.get("content-length") or 0) > limit
     return too_big
+
+
+# ---- 2026-12-27: safe patterns seen in our own apps, each with a near miss that must stay flagged
+def known_tools(svc, path, name):
+    # ok: py-subprocess-full-env
+    subprocess.run(["nvidia-smi", "--query-gpu=memory.used"], capture_output=True)
+    # ok: py-subprocess-full-env
+    subprocess.Popen(["/usr/sbin/sshd", "-D"])
+    # ok: py-subprocess-full-env
+    subprocess.run(["ssh-keygen", "-q", "-f", path], check=True)
+    # ok: py-subprocess-full-env
+    subprocess.run(["openssl", "x509", "-in", path, "-noout"], capture_output=True)
+    # ruleid: py-subprocess-full-env
+    subprocess.run(["openssl", "cms", "-verify", "-in", path])
+    # ruleid: py-subprocess-full-env
+    subprocess.run(["/tmp/ssh", path])
+    # ruleid: py-subprocess-full-env
+    subprocess.run(["ssh-wrapper", path])
+    # ruleid: py-subprocess-full-env
+    subprocess.run(["ffmpeg", "-i", path, "ssh"])
+    # ruleid: py-subprocess-full-env
+    subprocess.run([name, "ssh"])
+
+
+def ssh_list(svc):
+    cmd = ["ssh", "-i", svc["key"], svc["host"]]
+    try:
+        # ok: py-subprocess-full-env
+        return subprocess.run(cmd, capture_output=True, timeout=9)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def ssh_list_replaced(svc, path):
+    cmd = ["ssh", svc["host"]]
+    cmd = ["ffmpeg", "-i", path]
+    # ruleid: py-subprocess-full-env
+    return subprocess.run(cmd, capture_output=True)
+
+
+def ssh_other_list(svc, path):
+    cmd = ["ssh", svc["host"]]
+    other = ["ffmpeg", "-i", path]
+    # ruleid: py-subprocess-full-env
+    return subprocess.run(other), cmd
+
+
+class FlagFromPeer:
+    def _secure(self):
+        # ok: py-forwarded-header-untrusted
+        return self.via_proxy and (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+    def _gate(self):
+        try:
+            peer = norm_ip(self.client_address[0])
+        except ValueError:
+            return False
+        self.via_proxy = in_nets(peer, TRUSTED)
+        return True
+
+
+class FlagFromAnything:
+    def _secure(self):
+        # ruleid: py-forwarded-header-untrusted
+        return self.via_proxy and self.headers.get("X-Forwarded-Proto") == "https"
+
+    def _gate(self):
+        self.via_proxy = bool(self.headers.get("X-Forwarded-For-Us"))
+
+
+class FlagFromAnyCall:
+    def _secure(self):
+        # ruleid: py-forwarded-header-untrusted
+        return self.via_proxy and self.headers.get("X-Forwarded-Proto") == "https"
+
+    def _gate(self):
+        peer = self.client_address[0]
+        self.via_proxy = log_peer(peer)
+
+
+class OtherFlag:
+    def _secure(self):
+        # ruleid: py-forwarded-header-untrusted
+        return self.enabled and self.headers.get("X-Forwarded-Proto") == "https"
+
+    def _gate(self):
+        peer = self.client_address[0]
+        self.via_proxy = in_nets(peer, TRUSTED)
+
+
+class OriginOnly:
+    def _same_site(self):
+        o = self.headers.get("Origin")
+        if not o:
+            return True
+        # ok: py-forwarded-header-untrusted
+        proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0]
+        # ruleid: py-forwarded-header-untrusted
+        self.who = self.headers.get("X-Forwarded-For")
+        try:
+            u = urllib.parse.urlsplit(o)
+        except ValueError:
+            return False
+        return (u.scheme.lower(), u.netloc.lower()) == (proto.lower(), self.headers.get("Host"))
+
+    def _cookie_flag(self):
+        o = self.headers.get("Origin")
+        # ruleid: py-forwarded-header-untrusted
+        proto = self.headers.get("X-Forwarded-Proto") or "http"
+        return "; Secure" if o and proto == "https" else ""
+
+
+async def before_any_guard(request, limit):
+    # ruleid: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+@logging_app.middleware("http")
+async def only_logs(request, call_next):
+    if "transfer-encoding" in request.headers:
+        log("chunked")
+    return await call_next(request)
+
+
+async def after_a_guard_that_only_logs(request, limit):
+    # ruleid: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+@passing_app.middleware("http")
+async def lets_chunked_through(request: Request, call_next):
+    if "transfer-encoding" in request.headers:
+        return await call_next(request)
+    return await call_next(request)
+
+
+async def after_a_guard_that_lets_it_through(request, limit):
+    # ruleid: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+@passing_helper_app.middleware("http")
+async def outer_passing(request: Request, call_next):
+    return headers(await helper_passing(request, call_next))
+
+
+async def helper_passing(request: Request, call_next):
+    if "transfer-encoding" in request.headers:
+        return await call_next(request)
+    return JSONResponse({}, status_code=411)
+
+
+async def after_a_helper_that_lets_it_through(request, limit):
+    # ruleid: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+@unused_helper_app.middleware("http")
+async def passes_on(request: Request, call_next):
+    return headers(await other(request, call_next))
+
+
+async def not_called(request: Request, call_next):
+    if "transfer-encoding" in request.headers:
+        return JSONResponse({}, status_code=411)
+    return await call_next(request)
+
+
+async def after_a_helper_nobody_calls(request, limit):
+    # ruleid: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+@helper_app.middleware("http")
+async def outer(request: Request, call_next):
+    return headers(await checked(request, call_next))
+
+
+async def checked(request: Request, call_next):
+    """The check sits in a helper."""
+    if request.url.path.startswith("/x"):
+        return JSONResponse({}, status_code=403)
+    if "transfer-encoding" in request.headers:
+        return JSONResponse({}, status_code=411)
+    return await call_next(request)
+
+
+async def after_the_helper(request, limit):
+    # ok: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+@app.middleware("http")
+async def guard(request, call_next):
+    if "transfer-encoding" in request.headers:
+        return JSONResponse({}, status_code=411)
+    return await call_next(request)
+
+
+@app.post("/api/upload")
+async def after_the_guard(request):
+    # ok: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0)
+
+
+@typed_app.middleware("http")
+async def typed_guard(request: Request, call_next):
+    """Same guard with a type on the request, as our apps write it."""
+    path = request.url.path
+    if "transfer-encoding" in request.headers:
+        return JSONResponse({}, status_code=411)
+    return await call_next(request)
+
+
+async def after_the_typed_guard(request, limit):
+    # ok: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0) > limit
+
+
+public_app = FastAPI()
+admin_app = FastAPI()
+
+
+@admin_app.middleware("http")
+async def admin_guard(request: Request, call_next):
+    if "transfer-encoding" in request.headers:
+        return JSONResponse({}, status_code=411)
+    return await call_next(request)
+
+
+@public_app.post("/upload")
+async def on_the_app_without_a_guard(request):
+    # ruleid: py-body-limit-content-length-only
+    return int(request.headers.get("content-length") or 0)
